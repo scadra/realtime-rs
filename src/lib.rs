@@ -20,6 +20,6 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
-mod core;
 mod error;
+mod machine;
 mod protocol;
