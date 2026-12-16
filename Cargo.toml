@@ -2,6 +2,7 @@
 name = "supabase-realtime"
 version = "0.1.0"
 description = "Supabase Realtime client: broadcast, presence and Postgres changes over WebSocket"
+documentation = "https://docs.rs/supabase-realtime"
 repository = "https://github.com/scadra/realtime-rs"
 readme = "README.md"
 license = "Apache-2.0 OR MIT"
@@ -11,5 +12,8 @@ categories = ["api-bindings", "web-programming::websocket", "asynchronous"]
 include = ["src/**", "examples/**", "README.md", "CHANGELOG.md", "LICENSE-*"]
 edition = "2024"
 rust-version = "1.85"
+
+[package.metadata.docs.rs]
+all-features = true
 
 [dependencies]

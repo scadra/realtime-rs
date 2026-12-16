@@ -1,0 +1,13 @@
+version: 2
+updates:
+  # The actions are pinned by commit; Dependabot moves the pins and their
+  # version comments together.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
