@@ -1,0 +1,25 @@
+//! # supabase-realtime
+//!
+//! A client for [Supabase Realtime]: broadcast, presence and Postgres changes
+//! over a WebSocket, on native targets and on `wasm32-unknown-unknown`.
+//!
+//! This crate is at an early stage and has no public API yet. The roadmap to
+//! 0.1.0 lists the work in order.
+//!
+//! ## Design
+//!
+//! The protocol is a synchronous state machine, the *core*: it takes events
+//! (a frame arrived, a timer fired, the user called a method) with the current
+//! time, and returns the effects to run (send a frame, arm a timer, report a
+//! state). It does no I/O and reads no clock, so every scenario is a plain
+//! unit test. An async *shell* runs the effects on a runtime and a WebSocket
+//! transport. supabase-swift's `Realtime` module uses the same split.
+//!
+//! [Supabase Realtime]: https://supabase.com/docs/guides/realtime
+
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+mod core;
+mod error;
+mod protocol;

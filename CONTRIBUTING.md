@@ -1,0 +1,48 @@
+# Contributing to realtime-rs
+
+Thanks for helping! For anything larger than a fix, please open an issue first
+so we can agree on the approach.
+
+## Running the tests
+
+The core is Sans-IO: its tests need no network and no Supabase stack.
+
+```sh
+cargo test --all-features
+```
+
+## Before you open a PR
+
+These come from the `lint` job in `.github/workflows/ci.yml`, the source of
+truth. They should pass locally too:
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --all-targets --all-features -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features
+cargo check --all-targets --no-default-features
+cargo clippy --target wasm32-unknown-unknown --lib --tests --all-features -- -D warnings
+```
+
+CI also runs [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) and,
+on the minimum supported Rust version (`rust-version` in `Cargo.toml`), checks
+every target and runs the unit tests and doctests.
+
+Every public item needs a doc comment (`#![warn(missing_docs)]`). A change in
+the core needs a scenario test that drives it event by event.
+
+## Commit messages
+
+We use [Conventional Commits](https://www.conventionalcommits.org/). The
+release tooling ([release-plz](https://release-plz.dev)) reads them to pick the
+next version, and groups them in the changelog as set in `release-plz.toml`:
+
+- `feat: ...` a new feature (minor release). Raising the MSRV is a `feat`.
+- `fix: ...` a bug fix (patch release).
+- A breaking change gets a `!` (`feat!: ...`) or a `BREAKING CHANGE:` footer.
+- `test:`, `ci:`, `refactor:` and `chore:` commits do not show up in the
+  changelog.
+
+## License
+
+Contributions are dual licensed as described in the [README](README.md#license).

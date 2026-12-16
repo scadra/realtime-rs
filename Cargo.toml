@@ -1,0 +1,15 @@
+[package]
+name = "supabase-realtime"
+version = "0.1.0"
+description = "Supabase Realtime client: broadcast, presence and Postgres changes over WebSocket"
+repository = "https://github.com/scadra/realtime-rs"
+readme = "README.md"
+license = "Apache-2.0 OR MIT"
+keywords = ["supabase", "realtime", "websocket", "phoenix"]
+categories = ["api-bindings", "web-programming::websocket", "asynchronous"]
+# The integration tests need a local Supabase stack, so the tests are not published.
+include = ["src/**", "examples/**", "README.md", "CHANGELOG.md", "LICENSE-*"]
+edition = "2024"
+rust-version = "1.85"
+
+[dependencies]

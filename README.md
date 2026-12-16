@@ -1,0 +1,36 @@
+# supabase-realtime
+
+A Rust client for [Supabase Realtime]: broadcast, presence and Postgres
+changes over a WebSocket, on native targets and on `wasm32-unknown-unknown`.
+
+> **Status:** early development, no public API yet. Do not use it in
+> production.
+
+## Goals
+
+- Every Realtime feature of the [Supabase capability matrix], with a test for
+  each.
+- Realtime protocol 2.0.0 (`vsn=2.0.0`), with binary broadcast frames.
+- A Sans-IO core, as in supabase-swift: the protocol is a synchronous state
+  machine, tested without a network or a clock, and an async shell runs it on
+  a WebSocket transport that you can replace.
+
+## Minimum supported Rust version
+
+Rust 1.85 (`rust-version` in `Cargo.toml`). Raising it is a minor release.
+
+## License
+
+Licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](LICENSE-MIT))
+
+at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted
+for inclusion in the work by you, as defined in the Apache-2.0 license, shall be
+dual licensed as above, without any additional terms or conditions.
+
+[Supabase Realtime]: https://supabase.com/docs/guides/realtime
+[Supabase capability matrix]: https://github.com/supabase/sdk/blob/main/packages/capability-matrix/capabilities/realtime.yaml
