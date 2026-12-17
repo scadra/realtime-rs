@@ -11,6 +11,14 @@ The core is Sans-IO: its tests need no network and no Supabase stack.
 cargo test --all-features
 ```
 
+CI also runs them on wasm32 in Node. Install the test runner with the
+wasm-bindgen version of `Cargo.lock`, then:
+
+```sh
+cargo install wasm-bindgen-cli --version <version>
+cargo test --target wasm32-unknown-unknown --lib --tests --all-features
+```
+
 ## Before you open a PR
 
 These come from the `lint` job in `.github/workflows/ci.yml`, the source of

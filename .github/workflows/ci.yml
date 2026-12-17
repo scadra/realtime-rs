@@ -117,8 +117,7 @@ jobs:
       - name: Run tests
         run: cargo test --all-features
 
-  # The core must build for the browser from the first commit. The tests run
-  # in Node once there are tests (.cargo/config.toml sets the runner).
+  # The core runs in the browser: its tests run on wasm32 too, in Node.
   wasm:
     name: Wasm
     runs-on: ubuntu-latest
@@ -137,5 +136,23 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
+      # The test runner must have the exact wasm-bindgen version of the lockfile.
+      - name: Read wasm-bindgen version
+        id: wasm-bindgen
+        run: |
+          version=$(cargo metadata --format-version 1 --filter-platform wasm32-unknown-unknown \
+            | jq -r '.packages[] | select(.name == "wasm-bindgen") | .version')
+          test -n "$version" || { echo "::error::wasm-bindgen is not in the lockfile"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Install wasm-bindgen-test-runner
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }}
+
       - name: Run clippy
         run: cargo clippy --target wasm32-unknown-unknown --lib --tests --all-features -- -D warnings
+
+      # .cargo/config.toml sets the runner.
+      - name: Run tests in Node
+        run: cargo test --target wasm32-unknown-unknown --lib --tests --all-features
