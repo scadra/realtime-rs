@@ -3,8 +3,23 @@
 A Rust client for [Supabase Realtime]: broadcast, presence and Postgres
 changes over a WebSocket, on native targets and on `wasm32-unknown-unknown`.
 
-> **Status:** early development, no public API yet. Do not use it in
-> production.
+> **Status:** early development. The client connects, disconnects and
+> reports its status; channels come next. Do not use it in production.
+
+## Example
+
+```rust
+use supabase_realtime::RealtimeClient;
+
+#[tokio::main]
+async fn main() -> supabase_realtime::Result<()> {
+    let client = RealtimeClient::new("https://<project>.supabase.co/realtime/v1", "<anon key>")?;
+    client.connect().await?;
+    println!("{:?}", client.status());
+    client.disconnect().await;
+    Ok(())
+}
+```
 
 ## Goals
 

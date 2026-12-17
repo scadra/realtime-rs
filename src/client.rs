@@ -1,0 +1,332 @@
+//! The public client: a handle to the shell's task.
+
+use std::{
+    fmt,
+    pin::Pin,
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
+    task::{Context, Poll},
+};
+
+use futures_core::Stream;
+use tokio::sync::{mpsc, oneshot};
+
+use crate::{
+    ErrorKind, RealtimeClientStatus, RealtimeError, Result, WebSocketTransport, endpoint,
+    machine::{Outcome, WaiterId},
+    shell::{self, Input, Shell},
+};
+
+/// A client of Supabase Realtime: one WebSocket connection.
+///
+/// A clone is a handle to the same connection. The connection closes when
+/// the last handle is dropped.
+///
+/// # Example
+///
+/// ```
+/// # async fn run() -> supabase_realtime::Result<()> {
+/// use supabase_realtime::RealtimeClient;
+///
+/// let client = RealtimeClient::new("https://abc.supabase.co/realtime/v1", "anon-key")?;
+/// client.connect().await?;
+/// assert!(client.status().is_connected());
+/// client.disconnect().await;
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Clone)]
+pub struct RealtimeClient {
+    inner: Arc<Inner>,
+}
+
+/// What every handle of a client shares.
+struct Inner {
+    /// The shell's inbox.
+    inbox: mpsc::UnboundedSender<Input>,
+    /// The last status the shell published.
+    status: Arc<Mutex<RealtimeClientStatus>>,
+    /// The last waiter id issued.
+    last_waiter: AtomicU64,
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        let _ = self.inbox.send(Input::Shutdown);
+    }
+}
+
+impl RealtimeClient {
+    /// Creates a client of the Realtime server at `url`, such as
+    /// `https://<project>.supabase.co/realtime/v1`, with the project's
+    /// `api_key`, and the default transport.
+    ///
+    /// Fails as [`RealtimeClientBuilder::build`] does.
+    pub fn new(url: impl Into<String>, api_key: impl Into<String>) -> Result<Self> {
+        RealtimeClient::builder(url, api_key).build()
+    }
+
+    /// Starts the configuration of a client, as [`RealtimeClient::new`] takes
+    /// it.
+    pub fn builder(url: impl Into<String>, api_key: impl Into<String>) -> RealtimeClientBuilder {
+        RealtimeClientBuilder {
+            url: url.into(),
+            api_key: api_key.into(),
+            transport: None,
+        }
+    }
+
+    /// The current status of the connection.
+    pub fn status(&self) -> RealtimeClientStatus {
+        self.inner
+            .status
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// A stream of the connection status: the status when the stream starts,
+    /// then every change. It ends when the last client handle is dropped.
+    pub fn status_changes(&self) -> StatusChanges {
+        let (subscriber, changes) = mpsc::unbounded_channel();
+        let _ = self.inner.inbox.send(Input::StatusChanges(subscriber));
+        StatusChanges { changes }
+    }
+
+    /// Opens the WebSocket connection and returns once it is open.
+    ///
+    /// A call while connected returns at once, and a call while an attempt
+    /// is in flight waits for that attempt. A failure is not retried.
+    ///
+    /// Fails with the error of the transport, such as
+    /// [`ErrorKind::Transport`] when the socket does not open or
+    /// [`ErrorKind::Unauthorized`] when the server refuses the key, or with
+    /// [`ErrorKind::Cancelled`] when [`RealtimeClient::disconnect`]
+    /// interrupts the attempt.
+    pub async fn connect(&self) -> Result<()> {
+        let waiter = WaiterId(self.inner.last_waiter.fetch_add(1, Ordering::Relaxed) + 1);
+        let (reply, outcome) = oneshot::channel();
+        let _ = self.inner.inbox.send(Input::Connect { waiter, reply });
+        let mut guard = WaitGuard {
+            inbox: &self.inner.inbox,
+            waiter: Some(waiter),
+        };
+        let outcome = outcome.await;
+        guard.waiter = None;
+        match outcome {
+            Ok(Outcome::Success) => Ok(()),
+            Ok(Outcome::Failure(error)) => Err(error),
+            Ok(Outcome::Cancelled) | Err(_) => Err(RealtimeError::cancelled()),
+        }
+    }
+
+    /// Closes the WebSocket connection with a normal closure, and returns
+    /// once the close frame is sent, or after 10 seconds on native targets. A [`RealtimeClient::connect`] in flight
+    /// fails with [`ErrorKind::Cancelled`].
+    pub async fn disconnect(&self) {
+        self.close(None, None).await;
+    }
+
+    /// Closes the WebSocket connection, as [`RealtimeClient::disconnect`]
+    /// does, with a close `code` and `reason` for the server.
+    pub async fn disconnect_with(&self, code: u16, reason: impl Into<String>) {
+        self.close(Some(code), Some(reason.into())).await;
+    }
+
+    /// Asks the shell to disconnect and waits for the close frame.
+    async fn close(&self, code: Option<u16>, reason: Option<String>) {
+        let (done, sent) = oneshot::channel();
+        let _ = self
+            .inner
+            .inbox
+            .send(Input::Disconnect { code, reason, done });
+        let _ = sent.await;
+    }
+}
+
+impl fmt::Debug for RealtimeClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RealtimeClient")
+            .field("status", &self.status())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Tells the shell that a `connect` caller stopped waiting, when its future
+/// is dropped before the outcome.
+struct WaitGuard<'a> {
+    inbox: &'a mpsc::UnboundedSender<Input>,
+    /// The waiter, until its outcome arrives.
+    waiter: Option<WaiterId>,
+}
+
+impl Drop for WaitGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(waiter) = self.waiter {
+            let _ = self.inbox.send(Input::WaiterCancelled(waiter));
+        }
+    }
+}
+
+/// The configuration of a [`RealtimeClient`].
+///
+/// ```compile_fail
+/// #![deny(unused_must_use)]
+/// supabase_realtime::RealtimeClient::builder("https://abc.supabase.co/realtime/v1", "key");
+/// ```
+#[must_use = "a builder does nothing until build is called"]
+pub struct RealtimeClientBuilder {
+    url: String,
+    api_key: String,
+    transport: Option<Arc<dyn WebSocketTransport>>,
+}
+
+impl RealtimeClientBuilder {
+    /// Opens connections through `transport` instead of the default
+    /// [`TungsteniteTransport`](crate::TungsteniteTransport).
+    pub fn transport<T>(mut self, transport: T) -> Self
+    where
+        T: WebSocketTransport,
+    {
+        self.transport = Some(Arc::new(transport));
+        self
+    }
+
+    /// Creates the client and starts its task. It does not connect.
+    ///
+    /// Fails with [`ErrorKind::InvalidConfiguration`] when the URL does not
+    /// parse, has no host, or has a scheme other than `http`, `https`, `ws`
+    /// or `wss`; when it is called outside a Tokio runtime; and on wasm32
+    /// without a transport.
+    pub fn build(self) -> Result<RealtimeClient> {
+        let url = endpoint::websocket_url(&self.url, &self.api_key)?;
+        let transport = match self.transport {
+            Some(transport) => transport,
+            None => default_transport()?,
+        };
+        has_runtime()?;
+        let status = Arc::new(Mutex::new(RealtimeClientStatus::Disconnected(None)));
+        let (inbox, inputs) = mpsc::unbounded_channel();
+        let shell = Shell::new(inbox.clone(), transport, url, Arc::clone(&status));
+        shell::spawn(shell.run(inputs));
+        Ok(RealtimeClient {
+            inner: Arc::new(Inner {
+                inbox,
+                status,
+                last_waiter: AtomicU64::new(0),
+            }),
+        })
+    }
+}
+
+impl fmt::Debug for RealtimeClientBuilder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RealtimeClientBuilder")
+            .field("url", &self.url)
+            .field("custom_transport", &self.transport.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+/// The default transport: tokio-tungstenite.
+// tokio-tungstenite opens sockets over TCP, which wasm32 does not have.
+#[cfg(not(target_arch = "wasm32"))]
+fn default_transport() -> Result<Arc<dyn WebSocketTransport>> {
+    Ok(Arc::new(crate::TungsteniteTransport::new()))
+}
+
+/// The default transport, which wasm32 does not have yet.
+// wasm32 has no TCP, and the browser transport comes in a later version.
+#[cfg(target_arch = "wasm32")]
+fn default_transport() -> Result<Arc<dyn WebSocketTransport>> {
+    Err(RealtimeError::new(
+        ErrorKind::InvalidConfiguration,
+        "wasm32 has no default transport: set one with RealtimeClientBuilder::transport",
+    ))
+}
+
+/// Checks that the caller runs in a Tokio runtime, which the shell's tasks
+/// need.
+// Native targets spawn the shell's tasks on Tokio.
+#[cfg(not(target_arch = "wasm32"))]
+fn has_runtime() -> Result<()> {
+    tokio::runtime::Handle::try_current()
+        .map(drop)
+        .map_err(|error| {
+            RealtimeError::new(
+                ErrorKind::InvalidConfiguration,
+                "RealtimeClient must be built in a Tokio runtime",
+            )
+            .with_source(error)
+        })
+}
+
+/// Checks for a runtime, which wasm32 does not need.
+// wasm32 spawns the shell's tasks in the browser's event loop.
+#[cfg(target_arch = "wasm32")]
+fn has_runtime() -> Result<()> {
+    Ok(())
+}
+
+/// The connection status of a [`RealtimeClient`], from
+/// [`RealtimeClient::status_changes`].
+#[derive(Debug)]
+pub struct StatusChanges {
+    changes: mpsc::UnboundedReceiver<RealtimeClientStatus>,
+}
+
+impl StatusChanges {
+    /// The next status, or `None` once the client is gone.
+    pub async fn next(&mut self) -> Option<RealtimeClientStatus> {
+        self.changes.recv().await
+    }
+}
+
+impl Stream for StatusChanges {
+    type Item = RealtimeClientStatus;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.changes.poll_recv(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // On wasm32 the tests run in Node under wasm-bindgen-test.
+    #[cfg(target_arch = "wasm32")]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
+
+    use super::*;
+
+    #[test]
+    fn tells_the_shell_when_a_waiter_stops_waiting() {
+        let (inbox, mut inputs) = mpsc::unbounded_channel();
+        drop(WaitGuard {
+            inbox: &inbox,
+            waiter: Some(WaiterId(7)),
+        });
+        assert!(
+            matches!(inputs.try_recv(), Ok(Input::WaiterCancelled(WaiterId(7)))),
+            "the shell is told"
+        );
+    }
+
+    #[test]
+    fn tells_the_shell_nothing_once_the_outcome_arrived() {
+        let (inbox, mut inputs) = mpsc::unbounded_channel();
+        drop(WaitGuard {
+            inbox: &inbox,
+            waiter: None,
+        });
+        assert!(inputs.try_recv().is_err(), "the shell is not told");
+    }
+
+    #[test]
+    fn hides_the_api_key_in_the_debug_output_of_the_builder() {
+        let builder = RealtimeClient::builder("https://abc.supabase.co/realtime/v1", "secret-key");
+        let debug = format!("{builder:?}");
+        assert!(!debug.contains("secret-key"), "{debug}");
+    }
+}
