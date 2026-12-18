@@ -105,21 +105,25 @@ fn sends_the_next_heartbeat_with_a_new_ref_once_the_last_is_acknowledged() {
 }
 
 #[test]
-fn closes_the_socket_when_a_heartbeat_has_no_reply_by_the_next_one() {
+fn closes_the_socket_and_reconnects_when_a_heartbeat_has_no_reply_by_the_next_one() {
     let mut harness = Harness::connected(SocketId(1));
     harness.handle(Event::TimerFired(TimerId::Heartbeat));
-    let timeout = RealtimeError::heartbeat_timeout();
     assert_eq!(
         harness.handle(Event::TimerFired(TimerId::Heartbeat)),
         [
             Effect::PublishHeartbeat(HeartbeatEvent::TimedOut),
-            Effect::PublishClientStatus(RealtimeClientStatus::Disconnected(Some(timeout))),
+            Effect::PublishClientStatus(RealtimeClientStatus::Reconnecting {
+                attempt: 1,
+                retry_in: Duration::from_millis(500),
+                last_error: RealtimeError::heartbeat_timeout(),
+            }),
             Effect::CloseSocket {
                 socket: SocketId(1),
                 code: Some(1001),
                 reason: "error: heartbeat timeout".to_owned(),
             },
             Effect::StopSocketLoops,
+            Effect::Schedule(TimerId::Reconnect, Duration::from_millis(500)),
             Effect::Cancel(TimerId::Heartbeat),
         ]
     );

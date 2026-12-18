@@ -129,7 +129,16 @@ impl RealtimeClient {
     /// Opens the WebSocket connection and returns once it is open.
     ///
     /// A call while connected returns at once, and a call while an attempt
-    /// is in flight waits for that attempt. A failure is not retried.
+    /// is in flight waits for that attempt. When the first attempt fails,
+    /// the client stops and this call fails.
+    ///
+    /// Once connected, a socket that drops is opened again after a growing,
+    /// random wait of at most 30 seconds, as
+    /// [`RealtimeClientStatus::Reconnecting`] reports, unless the server
+    /// closed it with a code from 4000 or the error can never succeed. A call
+    /// during that wait tries at once; if that attempt fails, this call fails
+    /// and the automatic reconnect carries on. On wasm32 the wait does not
+    /// end yet: only a call reconnects.
     ///
     /// Fails with the error of the transport, such as
     /// [`ErrorKind::Transport`] when the socket does not open or

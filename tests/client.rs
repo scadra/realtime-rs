@@ -70,7 +70,9 @@ async fn streams_the_status_from_the_current_one() {
 async fn opens_one_socket_for_two_concurrent_connects() {
     let server = Server::start().await;
     let client = client(&server);
-    let (first, second, _) = tokio::join!(client.connect(), client.connect(), server.accept());
+    // The socket stays open: a dropped one would make the client reconnect.
+    let (first, second, _socket) =
+        tokio::join!(client.connect(), client.connect(), server.accept());
     first.unwrap();
     second.unwrap();
     assert!(
@@ -150,7 +152,7 @@ async fn cancels_a_connect_that_a_disconnect_interrupts() {
 }
 
 #[tokio::test]
-async fn stops_with_the_close_error_when_the_server_closes() {
+async fn waits_to_reconnect_with_the_close_error_when_the_server_closes() {
     let server = Server::start().await;
     let client = client(&server);
     let mut changes = client.status_changes();
@@ -163,19 +165,70 @@ async fn stops_with_the_close_error_when_the_server_closes() {
         })))
         .await
         .unwrap();
+    let (attempt, error) = loop {
+        let status = timeout(WAIT, changes.next()).await.unwrap().unwrap();
+        if let RealtimeClientStatus::Reconnecting {
+            attempt,
+            last_error,
+            ..
+        } = status
+        {
+            break (attempt, last_error);
+        }
+    };
+    assert_eq!(
+        (attempt, error.kind(), error.message(), error.close_code()),
+        (
+            1,
+            ErrorKind::Transport,
+            "websocket closed (code 1001): maintenance",
+            Some(1001)
+        )
+    );
+}
+
+#[tokio::test]
+async fn opens_a_new_socket_after_the_server_closes() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let (connected, (socket, _)) = tokio::join!(client.connect(), server.accept());
+    connected.unwrap();
+    drop(socket);
+    // The first retry waits at most one second.
+    server.accept().await;
+    let mut changes = client.status_changes();
+    while !timeout(WAIT, changes.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .is_connected()
+    {}
+}
+
+#[tokio::test]
+async fn stops_with_the_close_error_when_the_server_closes_with_an_application_code() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let mut changes = client.status_changes();
+    let (connected, (mut socket, _)) = tokio::join!(client.connect(), server.accept());
+    connected.unwrap();
+    socket
+        .send(Message::Close(Some(CloseFrame {
+            code: CloseCode::from(4001),
+            reason: "token expired".into(),
+        })))
+        .await
+        .unwrap();
     let error = loop {
         let status = timeout(WAIT, changes.next()).await.unwrap().unwrap();
         if let RealtimeClientStatus::Disconnected(Some(error)) = status {
             break error;
         }
     };
-    assert_eq!(
-        (error.kind(), error.message(), error.close_code()),
-        (
-            ErrorKind::Transport,
-            "websocket closed (code 1001): maintenance",
-            Some(1001)
-        )
+    assert_eq!(error.close_code(), Some(4001), "{error:?}");
+    assert!(
+        !server.has_connection_within(Duration::from_secs(2)).await,
+        "the client reconnected"
     );
 }
 
@@ -288,7 +341,7 @@ async fn reports_a_heartbeat_and_its_acknowledgement() {
 }
 
 #[tokio::test]
-async fn closes_the_socket_with_1001_when_a_heartbeat_has_no_reply() {
+async fn closes_the_socket_with_1001_and_reconnects_when_a_heartbeat_has_no_reply() {
     let server = Server::start().await;
     let client = client_with_heartbeat(&server, Duration::from_millis(50));
     let mut changes = client.status_changes();
@@ -300,8 +353,8 @@ async fn closes_the_socket_with_1001_when_a_heartbeat_has_no_reply() {
     );
     let error = loop {
         let status = timeout(WAIT, changes.next()).await.unwrap().unwrap();
-        if let RealtimeClientStatus::Disconnected(Some(error)) = status {
-            break error;
+        if let RealtimeClientStatus::Reconnecting { last_error, .. } = status {
+            break last_error;
         }
     };
     assert_eq!(

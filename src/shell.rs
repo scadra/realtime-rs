@@ -5,6 +5,7 @@
 use std::{
     collections::HashMap,
     future::Future,
+    hash::{BuildHasher, Hasher, RandomState},
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
@@ -245,6 +246,7 @@ impl Shell {
     fn apply(&mut self, event: Event) {
         let now = CoreTime {
             elapsed: self.clock.elapsed(),
+            jitter: jitter(),
         };
         for effect in self.machine.handle(event, now) {
             self.run_effect(effect);
@@ -423,6 +425,15 @@ impl Shell {
     }
 }
 
+/// A random number from 0 to 1. Each `RandomState` hashes with new keys,
+/// which is random enough to spread the reconnects of many clients, and
+/// needs no dependency.
+fn jitter() -> f64 {
+    // The top 53 bits fill the mantissa of an `f64`.
+    let bits = RandomState::new().build_hasher().finish() >> 11;
+    bits as f64 / (1_u64 << 53) as f64
+}
+
 /// Reads the events of `socket`: reports each text message that decodes,
 /// then the close, through `inbox`.
 async fn read(socket: SocketId, mut events: Events, inbox: mpsc::UnboundedSender<Input>) {
@@ -589,6 +600,16 @@ mod tests {
             },
             Arc::new(Mutex::new(RealtimeClientStatus::Disconnected(None))),
         )
+    }
+
+    #[test]
+    fn draws_a_jitter_from_zero_to_one_that_varies() {
+        let draws: Vec<f64> = (0..100).map(|_| jitter()).collect();
+        assert!(
+            draws.iter().all(|draw| (0.0..=1.0).contains(draw)),
+            "{draws:?}"
+        );
+        assert!(draws.windows(2).any(|pair| pair[0] != pair[1]), "{draws:?}");
     }
 
     #[tokio::test]

@@ -26,12 +26,14 @@ pub(crate) struct WaiterId(pub(crate) u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct SocketId(pub(crate) u64);
 
-/// When an event happens. The machine has no clock, so the shell passes the
-/// time in.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// When an event happens. The machine has no clock and no random source, so
+/// the shell passes both in.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct CoreTime {
     /// The time since the client was created.
     pub(crate) elapsed: Duration,
+    /// A random number from 0 to 1, for the jitter of the reconnect wait.
+    pub(crate) jitter: f64,
 }
 
 /// A timer the machine starts with [`Effect::Schedule`]. Scheduling an id
@@ -41,6 +43,8 @@ pub(crate) enum TimerId {
     /// The next heartbeat is due, and the previous one must have been
     /// acknowledged.
     Heartbeat,
+    /// The wait before the next reconnect attempt is over.
+    Reconnect,
 }
 
 /// How a wait ends.
@@ -142,6 +146,16 @@ enum Connection {
     },
     /// The socket is open.
     Connected(SocketId),
+    /// Waits `retry_in` before attempt `attempt + 1`, after attempt
+    /// `attempt` failed or the socket dropped with `last_error`.
+    Reconnecting {
+        /// The attempt that failed; 1 after a drop.
+        attempt: u32,
+        /// The wait before the next attempt.
+        retry_in: Duration,
+        /// Why the connection went away.
+        last_error: RealtimeError,
+    },
 }
 
 impl Connection {
@@ -153,6 +167,15 @@ impl Connection {
                 RealtimeClientStatus::Connecting { attempt: *attempt }
             }
             Connection::Connected(_) => RealtimeClientStatus::Connected,
+            Connection::Reconnecting {
+                attempt,
+                retry_in,
+                last_error,
+            } => RealtimeClientStatus::Reconnecting {
+                attempt: *attempt,
+                retry_in: *retry_in,
+                last_error: last_error.clone(),
+            },
         }
     }
 }
@@ -211,6 +234,7 @@ impl Machine {
             Event::Connect { waiter } => self.connect(waiter),
             Event::WaiterCancelled(waiter) => self.cancel_waiter(waiter),
             Event::TimerFired(TimerId::Heartbeat) => self.heartbeat_timer_fired(),
+            Event::TimerFired(TimerId::Reconnect) => self.transition_connection(event),
             Event::MessageReceived(message) => self.receive(message),
             event => self.transition_connection(event),
         }

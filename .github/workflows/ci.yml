@@ -152,6 +152,11 @@ jobs:
         run: >-
           supabase start -x studio,imgproxy,mailpit,storage-api,edge-runtime,logflare,vector,postgres-meta,supavisor,gotrue,postgrest
 
+      # Right after `supabase start` returns, the gateway answers 502 for a few
+      # seconds. A ping through it proves that it routes to Realtime.
+      - name: Wait for Realtime
+        run: timeout 60 sh -c 'until curl -sf -o /dev/null http://127.0.0.1:54321/realtime/v1/api/ping; do sleep 1; done'
+
       - name: Run the live tests
         run: cargo test --all-features --test live -- --ignored
 

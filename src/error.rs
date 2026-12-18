@@ -44,6 +44,9 @@ pub struct RealtimeError {
     kind: ErrorKind,
     message: String,
     close_code: Option<u16>,
+    /// Whether the client tries again, when this error decides it rather
+    /// than its kind.
+    retry_override: Option<bool>,
     source: Option<Arc<dyn error::Error + Send + Sync>>,
 }
 
@@ -56,6 +59,7 @@ impl RealtimeError {
             kind,
             message: message.into(),
             close_code: None,
+            retry_override: None,
             source: None,
         }
     }
@@ -63,17 +67,21 @@ impl RealtimeError {
     /// Creates the error of a WebSocket upgrade that the server refused with
     /// the HTTP `status`: 401 and 403 are [`ErrorKind::Unauthorized`], 429 is
     /// [`ErrorKind::RateLimited`], and every other status is
-    /// [`ErrorKind::Server`].
+    /// [`ErrorKind::Server`]. The client does not try again after 401, 403
+    /// or 404, as in supabase-swift.
     pub fn upgrade_failed(status: u16) -> Self {
         let kind = match status {
             401 | 403 => ErrorKind::Unauthorized,
             429 => ErrorKind::RateLimited,
             _ => ErrorKind::Server,
         };
-        RealtimeError::new(
-            kind,
-            format!("websocket upgrade failed with HTTP status {status}"),
-        )
+        RealtimeError {
+            retry_override: Some(!matches!(status, 401 | 403 | 404)),
+            ..RealtimeError::new(
+                kind,
+                format!("websocket upgrade failed with HTTP status {status}"),
+            )
+        }
     }
 
     /// Sets the error that caused this one.
@@ -127,6 +135,19 @@ impl RealtimeError {
     pub fn close_code(&self) -> Option<u16> {
         self.close_code
     }
+
+    /// Whether the client tries again after this error, as supabase-swift's
+    /// `isRetryable`.
+    ///
+    /// `false` for an error the caller must act on: a refused key, a refused
+    /// upgrade with HTTP 401, 403 or 404, a configuration or a request that
+    /// cannot work. The client stops reconnecting when it meets one.
+    pub fn is_retryable(&self) -> bool {
+        self.retry_override.unwrap_or(!matches!(
+            self.kind,
+            ErrorKind::Unauthorized | ErrorKind::InvalidRequest | ErrorKind::InvalidConfiguration
+        ))
+    }
 }
 
 impl fmt::Display for RealtimeError {
@@ -179,6 +200,32 @@ mod tests {
                 ErrorKind::Server,
             ]
         );
+    }
+
+    #[test]
+    fn retries_after_an_error_of_a_kind_that_may_succeed_later() {
+        let retried: Vec<_> = [
+            ErrorKind::Transport,
+            ErrorKind::Server,
+            ErrorKind::RateLimited,
+            ErrorKind::Timeout,
+            ErrorKind::Unauthorized,
+            ErrorKind::InvalidRequest,
+            ErrorKind::InvalidConfiguration,
+        ]
+        .into_iter()
+        .map(|kind| RealtimeError::new(kind, "x").is_retryable())
+        .collect();
+        assert_eq!(retried, [true, true, true, true, false, false, false]);
+    }
+
+    #[test]
+    fn does_not_retry_an_upgrade_refused_with_401_403_or_404() {
+        let retried: Vec<_> = [401, 403, 404, 429, 500, 503]
+            .into_iter()
+            .map(|status| RealtimeError::upgrade_failed(status).is_retryable())
+            .collect();
+        assert_eq!(retried, [false, false, false, true, true, true]);
     }
 
     #[test]

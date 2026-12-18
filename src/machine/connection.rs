@@ -1,12 +1,35 @@
 //! The connection lifecycle, as supabase-swift's
 //! `RealtimeCore+Connection.swift`.
 
+use std::time::Duration;
+
 use super::{Connection, Effect, Event, Machine, Outcome, PendingHeartbeat, TimerId, WaiterId};
 use crate::{HeartbeatEvent, RealtimeError, protocol::Message};
 
 /// The close code of a socket the client gives up on, rather than a normal
 /// closure.
 const GOING_AWAY: u16 = 1001;
+
+/// The first close code of the application range. A close from 4000 on is an
+/// auth or protocol error: reconnecting with the same token would loop.
+const FIRST_APPLICATION_CLOSE_CODE: u16 = 4000;
+
+/// The wait before the first retry, before the jitter.
+const RETRY_BASE: Duration = Duration::from_secs(1);
+
+/// The longest wait between two attempts, before the jitter.
+const RETRY_CAP: Duration = Duration::from_secs(30);
+
+/// The wait after attempt `attempt` failed, as supabase-swift's default
+/// reconnect backoff: full jitter, `jitter × min(30 s, 1 s × 2^(attempt − 1))`.
+/// `jitter` is from 0 to 1.
+pub(super) fn retry_delay(attempt: u32, jitter: f64) -> Duration {
+    let exponent = attempt.saturating_sub(1).min(30);
+    let ceiling = RETRY_BASE
+        .checked_mul(1 << exponent)
+        .map_or(RETRY_CAP, |wait| wait.min(RETRY_CAP));
+    ceiling.mul_f64(jitter.clamp(0.0, 1.0))
+}
 
 impl Machine {
     /// Starts an attempt, or joins the one in flight. A connected client
@@ -57,6 +80,7 @@ impl Machine {
         let outcome = match &self.connection {
             Connection::Connecting { .. } => return Vec::new(),
             Connection::Connected(_) => Outcome::Success,
+            Connection::Reconnecting { last_error, .. } => Outcome::Failure(last_error.clone()),
             Connection::Disconnected(Some(error)) => Outcome::Failure(error.clone()),
             // No error: a disconnect interrupted the attempt.
             Connection::Disconnected(None) => Outcome::Cancelled,
@@ -76,6 +100,18 @@ impl Machine {
                 self.connection = Connection::Connecting { attempt: 1 };
                 vec![Effect::OpenSocket]
             }
+            (&Connection::Reconnecting { attempt, .. }, Event::Connect { .. }) => {
+                self.connection = Connection::Connecting {
+                    attempt: attempt + 1,
+                };
+                vec![Effect::Cancel(TimerId::Reconnect), Effect::OpenSocket]
+            }
+            (&Connection::Reconnecting { attempt, .. }, Event::TimerFired(TimerId::Reconnect)) => {
+                self.connection = Connection::Connecting {
+                    attempt: attempt + 1,
+                };
+                vec![Effect::OpenSocket]
+            }
             (Connection::Connecting { .. }, Event::SocketOpened(socket)) => {
                 self.connection = Connection::Connected(socket);
                 vec![Effect::InstallSocket(socket)]
@@ -86,7 +122,13 @@ impl Machine {
                 code: None,
                 reason: "Connection cancelled".to_owned(),
             }],
-            (Connection::Connecting { .. }, Event::SocketOpenFailed(error)) => {
+            // The caller's own attempt reports its failure and stops; so
+            // does a retry that can never succeed. Any other failed retry
+            // waits longer and tries again.
+            (&Connection::Connecting { attempt }, Event::SocketOpenFailed(error)) => {
+                if attempt > 1 && error.is_retryable() {
+                    return vec![self.wait_to_retry(attempt, error)];
+                }
                 self.connection = Connection::Disconnected(Some(error));
                 Vec::new()
             }
@@ -107,12 +149,14 @@ impl Machine {
             }
             (Connection::Connected(_), Event::SocketClosed { code, reason }) => {
                 let error = RealtimeError::socket_closed(code, reason.as_deref());
-                self.connection = Connection::Disconnected(Some(error));
-                vec![Effect::StopSocketLoops]
+                if code.is_some_and(|code| code >= FIRST_APPLICATION_CLOSE_CODE) {
+                    self.connection = Connection::Disconnected(Some(error));
+                    return vec![Effect::StopSocketLoops];
+                }
+                vec![Effect::StopSocketLoops, self.wait_to_retry(1, error)]
             }
             (&Connection::Connected(socket), Event::SocketFailed(error)) => {
                 let reason = format!("error: {}", error.message());
-                self.connection = Connection::Disconnected(Some(error));
                 vec![
                     Effect::CloseSocket {
                         socket,
@@ -120,10 +164,23 @@ impl Machine {
                         reason,
                     },
                     Effect::StopSocketLoops,
+                    self.wait_to_retry(1, error),
                 ]
             }
             _ => Vec::new(),
         }
+    }
+
+    /// Moves to `Reconnecting` after attempt `attempt` failed with `error`,
+    /// and returns the timer of the next attempt.
+    fn wait_to_retry(&mut self, attempt: u32, error: RealtimeError) -> Effect {
+        let retry_in = retry_delay(attempt, self.now.jitter);
+        self.connection = Connection::Reconnecting {
+            attempt,
+            retry_in,
+            last_error: error,
+        };
+        Effect::Schedule(TimerId::Reconnect, retry_in)
     }
 
     /// Sends the next heartbeat, or fails the socket when the previous one

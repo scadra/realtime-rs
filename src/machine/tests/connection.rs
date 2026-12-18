@@ -175,12 +175,12 @@ fn clears_the_error_of_a_failed_connection_on_a_disconnect() {
 }
 
 #[test]
-fn stops_with_the_close_error_when_the_server_closes_the_socket() {
+fn stops_with_the_close_error_when_the_server_closes_with_an_application_code() {
     let mut harness = Harness::connected(SocketId(1));
-    let closed = RealtimeError::socket_closed(Some(1000), Some("bye"));
+    let closed = RealtimeError::socket_closed(Some(4001), Some("bye"));
     assert_eq!(
         harness.handle(Event::SocketClosed {
-            code: Some(1000),
+            code: Some(4001),
             reason: Some("bye".to_owned()),
         }),
         [
@@ -204,10 +204,10 @@ fn ignores_a_socket_close_when_not_connected() {
 }
 
 #[test]
-fn opens_a_new_socket_on_a_connect_after_the_server_closed_the_last() {
+fn opens_a_new_socket_on_a_connect_after_the_server_stopped_the_client() {
     let mut harness = Harness::connected(SocketId(1));
     harness.handle(Event::SocketClosed {
-        code: None,
+        code: Some(4000),
         reason: None,
     });
     assert_eq!(

@@ -8,9 +8,13 @@ use crate::{ErrorKind, RealtimeClientStatus, RealtimeError};
 
 mod connection;
 mod heartbeat;
+mod reconnect;
 
 /// The heartbeat interval of the machine under test.
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(25);
+
+/// The jitter the harness passes, unless a test sets another.
+const JITTER: f64 = 0.5;
 
 /// A machine under test, and the time of its next event.
 struct Harness {
@@ -25,7 +29,10 @@ impl Harness {
             machine: Machine::new(Options {
                 heartbeat_interval: HEARTBEAT_INTERVAL,
             }),
-            now: CoreTime::default(),
+            now: CoreTime {
+                elapsed: Duration::ZERO,
+                jitter: JITTER,
+            },
         }
     }
 
