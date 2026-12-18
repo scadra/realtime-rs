@@ -4,6 +4,9 @@
 // tokio-tungstenite opens sockets over TCP, which wasm32 does not have.
 #[cfg(not(target_arch = "wasm32"))]
 mod tungstenite;
+// wasm32 opens sockets through the WebSocket of its JavaScript host.
+#[cfg(target_arch = "wasm32")]
+mod web;
 
 use std::{fmt, future::Future, pin::Pin};
 
@@ -12,6 +15,9 @@ use futures_core::Stream;
 // tokio-tungstenite opens sockets over TCP, which wasm32 does not have.
 #[cfg(not(target_arch = "wasm32"))]
 pub use tungstenite::TungsteniteTransport;
+// wasm32 opens sockets through the WebSocket of its JavaScript host.
+#[cfg(target_arch = "wasm32")]
+pub use web::WebSysTransport;
 
 use crate::Result;
 
@@ -23,8 +29,9 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Opens WebSocket connections for a [`RealtimeClient`](crate::RealtimeClient).
 ///
-/// The client owns one connection at a time. The default, on native
-/// targets, is [`TungsteniteTransport`]; set another with
+/// The client owns one connection at a time. The default is
+/// `TungsteniteTransport` on native targets and `WebSysTransport` on
+/// wasm32; set another with
 /// [`RealtimeClientBuilder::transport`](crate::RealtimeClientBuilder::transport).
 ///
 /// A transport reports its failures so that the client can act on them:

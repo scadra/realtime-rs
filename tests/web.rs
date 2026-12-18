@@ -1,0 +1,111 @@
+//! Connect, disconnect and heartbeats through the public API on wasm32, over
+//! the default transport, against the local stack of `supabase start`. They
+//! run in Node and in a headless browser.
+//!
+//! The tests are ignored by default. To run them, start the stack as
+//! `tests/live.rs` says, then:
+//!
+//! ```sh
+//! cargo test --target wasm32-unknown-unknown --test web -- --include-ignored
+//! WASM_BINDGEN_USE_BROWSER=1 cargo test --target wasm32-unknown-unknown --test web -- --include-ignored
+//! ```
+
+// These tests open sockets through a JavaScript host, which only wasm32 has.
+#![cfg(target_arch = "wasm32")]
+
+use std::{future::Future, pin::pin, time::Duration};
+
+use futures_util::future::{Either, select};
+use gloo_timers::future::TimeoutFuture;
+use supabase_realtime::{
+    ErrorKind, HeartbeatEvent, RealtimeClient, RealtimeClientStatus, StatusChanges,
+};
+use wasm_bindgen_test::wasm_bindgen_test as test;
+
+/// How long a test waits for something that is due at once, in
+/// milliseconds. The runner sets no limit in Node.
+const WAIT_MILLIS: u32 = 5_000;
+
+/// The output of `future`. Panics when it takes longer than
+/// [`WAIT_MILLIS`].
+async fn within_wait<T>(future: impl Future<Output = T>) -> T {
+    match select(pin!(future), TimeoutFuture::new(WAIT_MILLIS)).await {
+        Either::Left((output, _)) => output,
+        Either::Right(_) => panic!("nothing came within {WAIT_MILLIS} ms"),
+    }
+}
+
+/// The anon key of every `supabase start` stack, a public demo key.
+const ANON_KEY: &str = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6ImFub24iLCJleHAiOjE5ODM4MTI5OTZ9.CRXP1A7WOeoJeXxjNni43kdQwgnWNReilDMblYTn_I0";
+
+/// The Realtime URL of the stack: `SUPABASE_URL` at build time when set,
+/// else the CLI's default API port. The JavaScript host has no environment
+/// to read.
+fn realtime_url() -> String {
+    let api = option_env!("SUPABASE_URL").unwrap_or("http://127.0.0.1:54321");
+    format!("{}/realtime/v1", api.trim_end_matches('/'))
+}
+
+/// A client of the stack with `key`.
+fn client(key: &str) -> RealtimeClient {
+    RealtimeClient::new(realtime_url(), key).unwrap()
+}
+
+/// Reads the next `n` statuses of `changes`.
+async fn next_statuses(changes: &mut StatusChanges, n: usize) -> Vec<RealtimeClientStatus> {
+    let mut seen = Vec::new();
+    for _ in 0..n {
+        seen.push(within_wait(changes.next()).await.unwrap());
+    }
+    seen
+}
+
+#[test]
+#[ignore = "needs supabase start"]
+async fn streams_each_status_of_a_connection() {
+    let client = client(ANON_KEY);
+    let mut changes = client.status_changes();
+    within_wait(client.connect()).await.unwrap();
+    within_wait(client.disconnect()).await;
+    assert_eq!(
+        next_statuses(&mut changes, 4).await,
+        [
+            RealtimeClientStatus::Disconnected(None),
+            RealtimeClientStatus::Connecting { attempt: 1 },
+            RealtimeClientStatus::Connected,
+            RealtimeClientStatus::Disconnected(None),
+        ]
+    );
+}
+
+#[test]
+#[ignore = "needs supabase start"]
+async fn gets_a_heartbeat_acknowledged_by_the_server() {
+    let client = RealtimeClient::builder(realtime_url(), ANON_KEY)
+        .heartbeat_interval(Duration::from_millis(200))
+        .build()
+        .unwrap();
+    let mut heartbeats = client.heartbeats();
+    within_wait(client.connect()).await.unwrap();
+    let seen = [
+        within_wait(heartbeats.next()).await.unwrap(),
+        within_wait(heartbeats.next()).await.unwrap(),
+    ];
+    assert_eq!(seen[0], HeartbeatEvent::Sent);
+    assert!(
+        matches!(seen[1], HeartbeatEvent::Acknowledged { .. }),
+        "{seen:?}"
+    );
+    within_wait(client.disconnect()).await;
+}
+
+#[test]
+#[ignore = "needs supabase start"]
+async fn fails_a_connect_with_an_unknown_key_as_a_lost_connection() {
+    let client = client("not-a-key");
+    let error = within_wait(client.connect()).await.unwrap_err();
+    assert_eq!(
+        (error.kind(), error.message()),
+        (ErrorKind::Transport, "websocket connection failed")
+    );
+}

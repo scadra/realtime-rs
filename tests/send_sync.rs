@@ -2,17 +2,16 @@
 //! work with `tokio::spawn`. These are compile-time checks: a change that
 //! breaks one fails to compile.
 
-// The futures of the default transport run on Tokio, which wasm32 does not
-// have.
-#![cfg(not(target_arch = "wasm32"))]
-
 use std::future::Future;
 
 use supabase_realtime::{
     ErrorKind, HeartbeatEvent, Heartbeats, RealtimeClient, RealtimeClientBuilder,
-    RealtimeClientStatus, RealtimeError, StatusChanges, TungsteniteTransport, WebSocketConnection,
-    WebSocketEvent, WebSocketFrame,
+    RealtimeClientStatus, RealtimeError, StatusChanges, WebSocketConnection, WebSocketEvent,
+    WebSocketFrame,
 };
+// On wasm32 the tests run in Node and in Chrome under wasm-bindgen-test.
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen_test::wasm_bindgen_test as test;
 
 /// Checks that `T` is `Send + Sync`.
 fn send_sync<T: Send + Sync>() {}
@@ -39,7 +38,12 @@ fn the_public_types_are_send_and_sync() {
     send_sync::<RealtimeClientStatus>();
     send_sync::<RealtimeError>();
     send_sync::<StatusChanges>();
-    send_sync::<TungsteniteTransport>();
+    // tokio-tungstenite opens sockets over TCP, which wasm32 does not have.
+    #[cfg(not(target_arch = "wasm32"))]
+    send_sync::<supabase_realtime::TungsteniteTransport>();
+    // wasm32 opens sockets through the WebSocket of its JavaScript host.
+    #[cfg(target_arch = "wasm32")]
+    send_sync::<supabase_realtime::WebSysTransport>();
     send_sync::<WebSocketEvent>();
     send_sync::<WebSocketFrame>();
 }

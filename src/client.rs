@@ -137,8 +137,7 @@ impl RealtimeClient {
     /// [`RealtimeClientStatus::Reconnecting`] reports, unless the server
     /// closed it with a code from 4000 or the error can never succeed. A call
     /// during that wait tries at once; if that attempt fails, this call fails
-    /// and the automatic reconnect carries on. On wasm32 the wait does not
-    /// end yet: only a call reconnects.
+    /// and the automatic reconnect carries on.
     ///
     /// Fails with the error of the transport, such as
     /// [`ErrorKind::Transport`] when the socket does not open or
@@ -236,14 +235,15 @@ impl RealtimeClientBuilder {
     /// When a heartbeat has no reply by the next one, the client treats the
     /// socket as dead and closes it, so a dead socket is found within two
     /// intervals. A lower value finds one sooner, at the cost of more
-    /// traffic.
+    /// traffic. On wasm32 an interval over `i32::MAX` milliseconds, about
+    /// 24.8 days, waits that long, the most that `setTimeout` takes.
     pub fn heartbeat_interval(mut self, interval: Duration) -> Self {
         self.heartbeat_interval = interval;
         self
     }
 
-    /// Opens connections through `transport` instead of the default
-    /// [`TungsteniteTransport`](crate::TungsteniteTransport).
+    /// Opens connections through `transport` instead of the default of the
+    /// target, which [`WebSocketTransport`] names.
     pub fn transport<T>(mut self, transport: T) -> Self
     where
         T: WebSocketTransport,
@@ -257,7 +257,7 @@ impl RealtimeClientBuilder {
     /// Fails with [`ErrorKind::InvalidConfiguration`] when the URL does not
     /// parse, has no host, or has a scheme other than `http`, `https`, `ws`
     /// or `wss`; when the heartbeat interval is zero; when it is called
-    /// outside a Tokio runtime; and on wasm32 without a transport.
+    /// outside a Tokio runtime on a native target.
     pub fn build(self) -> Result<RealtimeClient> {
         let url = endpoint::websocket_url(&self.url, &self.api_key)?;
         if self.heartbeat_interval.is_zero() {
@@ -305,14 +305,11 @@ fn default_transport() -> Result<Arc<dyn WebSocketTransport>> {
     Ok(Arc::new(crate::TungsteniteTransport::new()))
 }
 
-/// The default transport, which wasm32 does not have yet.
-// wasm32 has no TCP, and the browser transport comes in a later version.
+/// The default transport: the WebSocket of the JavaScript host.
+// wasm32 has no TCP: it opens sockets through its JavaScript host.
 #[cfg(target_arch = "wasm32")]
 fn default_transport() -> Result<Arc<dyn WebSocketTransport>> {
-    Err(RealtimeError::new(
-        ErrorKind::InvalidConfiguration,
-        "wasm32 has no default transport: set one with RealtimeClientBuilder::transport",
-    ))
+    Ok(Arc::new(crate::WebSysTransport::new()))
 }
 
 /// Checks that the caller runs in a Tokio runtime, which the shell's tasks

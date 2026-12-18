@@ -22,13 +22,18 @@ cd ..
 cargo test --test live -- --ignored
 ```
 
-CI also runs the tests on wasm32 in Node. Install the test runner with the
-wasm-bindgen version of `Cargo.lock`, then:
+CI also runs the tests on wasm32, in Node 22 or later and in Chrome. Install
+the test runner with the wasm-bindgen version of `Cargo.lock`, then:
 
 ```sh
 cargo install wasm-bindgen-cli --version <version>
 cargo test --target wasm32-unknown-unknown --lib --tests --all-features
+WASM_BINDGEN_USE_BROWSER=1 cargo test --target wasm32-unknown-unknown --lib --tests --all-features
 ```
+
+The browser run needs Chrome and the chromedriver of its version, on the
+`PATH` or in `CHROMEDRIVER`. With the stack started, `tests/web.rs` runs the
+live tests on wasm32: add `--test web -- --include-ignored`.
 
 ## Before you open a PR
 

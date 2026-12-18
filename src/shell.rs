@@ -5,7 +5,6 @@
 use std::{
     collections::HashMap,
     future::Future,
-    hash::{BuildHasher, Hasher, RandomState},
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
@@ -428,10 +427,22 @@ impl Shell {
 /// A random number from 0 to 1. Each `RandomState` hashes with new keys,
 /// which is random enough to spread the reconnects of many clients, and
 /// needs no dependency.
+// Native targets seed `RandomState` from the operating system.
+#[cfg(not(target_arch = "wasm32"))]
 fn jitter() -> f64 {
+    use std::hash::{BuildHasher, Hasher, RandomState};
+
     // The top 53 bits fill the mantissa of an `f64`.
     let bits = RandomState::new().build_hasher().finish() >> 11;
     bits as f64 / (1_u64 << 53) as f64
+}
+
+/// A random number from 0 to 1, from `Math.random`.
+// wasm32 seeds `RandomState` with the same keys on every run, so two
+// clients would wait the same time: the JavaScript host draws instead.
+#[cfg(target_arch = "wasm32")]
+fn jitter() -> f64 {
+    js_sys::Math::random()
 }
 
 /// Reads the events of `socket`: reports each text message that decodes,
@@ -501,23 +512,32 @@ impl Clock {
     }
 }
 
-/// A clock that stays at zero: wasm32 has no clock here yet.
-// wasm32 has no Tokio clock; the browser transport of issue 6 brings one.
+/// The time since the shell started, from `performance.now`.
+// wasm32 has no Tokio clock: the JavaScript host keeps the time.
 #[cfg(target_arch = "wasm32")]
-struct Clock;
+struct Clock(f64);
 
-// wasm32 has no Tokio clock; the browser transport of issue 6 brings one.
+// wasm32 has no Tokio clock: the JavaScript host keeps the time.
 #[cfg(target_arch = "wasm32")]
 impl Clock {
-    /// A clock at zero.
+    /// A clock that starts now.
     fn start() -> Self {
-        Clock
+        Clock(performance_now())
     }
 
-    /// Zero.
+    /// The time since the clock started.
     fn elapsed(&self) -> Duration {
-        Duration::ZERO
+        Duration::from_secs_f64((performance_now() - self.0).max(0.0) / 1000.0)
     }
+}
+
+// wasm32 has no Tokio clock: the JavaScript host keeps the time.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+extern "C" {
+    /// The milliseconds since the host started, which never go back.
+    #[wasm_bindgen(js_namespace = performance, js_name = now)]
+    fn performance_now() -> f64;
 }
 
 /// A wait that ends `duration` from the call, not from its first poll.
@@ -527,11 +547,25 @@ fn sleep(duration: Duration) -> tokio::time::Sleep {
     tokio::time::sleep(duration)
 }
 
-/// A wait that never ends: wasm32 has no timer here yet.
-// wasm32 has no Tokio timer; the browser transport of issue 6 brings one.
+/// A wait that ends `duration` from the call, timed by `setTimeout`.
+// wasm32 has no Tokio timer: the JavaScript host times the wait. Its
+// objects stay on its one thread, so the wrapper only lets the wait cross
+// the `Send` bound of a task.
 #[cfg(target_arch = "wasm32")]
-fn sleep(_duration: Duration) -> std::future::Pending<()> {
-    std::future::pending()
+fn sleep(duration: Duration) -> send_wrapper::SendWrapper<gloo_timers::future::TimeoutFuture> {
+    send_wrapper::SendWrapper::new(gloo_timers::future::TimeoutFuture::new(timeout_millis(
+        duration,
+    )))
+}
+
+/// The milliseconds of `duration` that `setTimeout` takes: rounded up, so the
+/// wait is never short, and at most `i32::MAX`, above which the host fires
+/// at once.
+// wasm32 has no Tokio timer: the JavaScript host times the wait.
+#[cfg(target_arch = "wasm32")]
+fn timeout_millis(duration: Duration) -> u32 {
+    let millis = duration.as_nanos().div_ceil(1_000_000);
+    millis.min(i32::MAX as u128) as u32
 }
 
 /// Runs `future` until it ends or `limit` passes.
@@ -541,11 +575,12 @@ async fn within(limit: Duration, future: impl Future<Output = ()>) {
     let _ = tokio::time::timeout(limit, future).await;
 }
 
-/// Runs `future` until it ends: wasm32 has no timer here yet.
-// wasm32 has no Tokio timer; the browser transport of issue 6 brings one.
+/// Runs `future` until it ends or `limit` passes.
+// wasm32 has no Tokio timer: the JavaScript host times the limit.
 #[cfg(target_arch = "wasm32")]
-async fn within(_limit: Duration, future: impl Future<Output = ()>) {
-    future.await;
+async fn within(limit: Duration, future: impl Future<Output = ()>) {
+    let future = std::pin::pin!(future);
+    futures_util::future::select(future, sleep(limit)).await;
 }
 
 /// Runs `future` in a task and returns the handle that stops it.
@@ -602,16 +637,6 @@ mod tests {
         )
     }
 
-    #[test]
-    fn draws_a_jitter_from_zero_to_one_that_varies() {
-        let draws: Vec<f64> = (0..100).map(|_| jitter()).collect();
-        assert!(
-            draws.iter().all(|draw| (0.0..=1.0).contains(draw)),
-            "{draws:?}"
-        );
-        assert!(draws.windows(2).any(|pair| pair[0] != pair[1]), "{draws:?}");
-    }
-
     #[tokio::test]
     async fn closes_a_socket_that_a_newer_attempt_or_a_disconnect_replaced() {
         let (inbox, _inputs) = mpsc::unbounded_channel();
@@ -660,5 +685,73 @@ mod tests {
             })
             .collect();
         assert_eq!(fired, [2]);
+    }
+}
+
+// These tests use no runtime, so they run on every target.
+#[cfg(test)]
+mod platform_tests {
+    use super::*;
+
+    // On wasm32 the tests run in Node and in Chrome under wasm-bindgen-test.
+    #[cfg(target_arch = "wasm32")]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
+
+    #[test]
+    fn draws_a_jitter_from_zero_to_one_that_varies() {
+        let draws: Vec<f64> = (0..100).map(|_| jitter()).collect();
+        assert!(
+            draws.iter().all(|draw| (0.0..=1.0).contains(draw)),
+            "{draws:?}"
+        );
+        assert!(draws.windows(2).any(|pair| pair[0] != pair[1]), "{draws:?}");
+    }
+
+    // wasm32 times its waits with `setTimeout`, in whole milliseconds.
+    #[cfg(target_arch = "wasm32")]
+    #[test]
+    fn rounds_a_timeout_up_to_the_next_millisecond() {
+        let millis: Vec<_> = [
+            Duration::ZERO,
+            Duration::from_nanos(1),
+            Duration::from_micros(1_500),
+            Duration::from_secs(25),
+        ]
+        .into_iter()
+        .map(timeout_millis)
+        .collect();
+        assert_eq!(millis, [0, 1, 2, 25_000]);
+    }
+
+    // wasm32 times its waits with `setTimeout`, which fires at once above
+    // `i32::MAX` milliseconds.
+    #[cfg(target_arch = "wasm32")]
+    #[test]
+    fn caps_a_timeout_at_the_longest_that_set_timeout_takes() {
+        let millis: Vec<_> = [Duration::from_secs(30 * 24 * 3600), Duration::MAX]
+            .into_iter()
+            .map(timeout_millis)
+            .collect();
+        assert_eq!(millis, [i32::MAX as u32; 2]);
+    }
+
+    // wasm32 reads its clock and times its waits through the JavaScript host.
+    #[cfg(target_arch = "wasm32")]
+    #[test]
+    async fn moves_the_clock_on_while_a_wait_runs() {
+        let clock = Clock::start();
+        sleep(Duration::from_millis(20)).await;
+        let elapsed = clock.elapsed();
+        assert!(elapsed >= Duration::from_millis(15), "{elapsed:?}");
+    }
+
+    // wasm32 times the limit with `setTimeout`.
+    #[cfg(target_arch = "wasm32")]
+    #[test]
+    async fn stops_waiting_for_a_future_at_the_limit() {
+        let clock = Clock::start();
+        within(Duration::from_millis(20), std::future::pending()).await;
+        let elapsed = clock.elapsed();
+        assert!(elapsed >= Duration::from_millis(15), "{elapsed:?}");
     }
 }

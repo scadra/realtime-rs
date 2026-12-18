@@ -4,7 +4,9 @@
 //! over a WebSocket, on native targets and on `wasm32-unknown-unknown`.
 //!
 //! This crate is at an early stage: it connects, keeps the connection alive
-//! with heartbeats, and reports the connection status. The roadmap to 0.1.0 lists the work in order.
+//! with heartbeats, reconnects, and reports the connection status. On wasm32
+//! it opens its sockets through the WebSocket of its JavaScript host: a
+//! browser, a web worker, Deno, or Node 22 and later. The roadmap to 0.1.0 lists the work in order.
 //!
 //! ## Design
 //!
@@ -38,6 +40,9 @@ pub use status::RealtimeClientStatus;
 // tokio-tungstenite opens sockets over TCP, which wasm32 does not have.
 #[cfg(not(target_arch = "wasm32"))]
 pub use transport::TungsteniteTransport;
+// wasm32 opens sockets through the WebSocket of its JavaScript host.
+#[cfg(target_arch = "wasm32")]
+pub use transport::WebSysTransport;
 pub use transport::{
     BoxFuture, WebSocketConnection, WebSocketEvent, WebSocketFrame, WebSocketSink,
     WebSocketTransport,
