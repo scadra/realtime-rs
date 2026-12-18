@@ -8,14 +8,16 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
     task::{Context, Poll},
+    time::Duration,
 };
 
 use futures_core::Stream;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{
-    ErrorKind, RealtimeClientStatus, RealtimeError, Result, WebSocketTransport, endpoint,
-    machine::{Outcome, WaiterId},
+    ErrorKind, HeartbeatEvent, RealtimeClientStatus, RealtimeError, Result, WebSocketTransport,
+    endpoint,
+    machine::{Options, Outcome, WaiterId},
     shell::{self, Input, Shell},
 };
 
@@ -75,6 +77,7 @@ impl RealtimeClient {
             url: url.into(),
             api_key: api_key.into(),
             transport: None,
+            heartbeat_interval: RealtimeClientBuilder::DEFAULT_HEARTBEAT_INTERVAL,
         }
     }
 
@@ -93,6 +96,34 @@ impl RealtimeClient {
         let (subscriber, changes) = mpsc::unbounded_channel();
         let _ = self.inner.inbox.send(Input::StatusChanges(subscriber));
         StatusChanges { changes }
+    }
+
+    /// A stream of each step of the heartbeat cycle, from the call on. It
+    /// never replays an earlier step, and it ends when the last client
+    /// handle is dropped.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # async fn run() -> supabase_realtime::Result<()> {
+    /// use supabase_realtime::{HeartbeatEvent, RealtimeClient};
+    ///
+    /// let client = RealtimeClient::new("https://abc.supabase.co/realtime/v1", "anon-key")?;
+    /// let mut heartbeats = client.heartbeats();
+    /// client.connect().await?;
+    /// while let Some(event) = heartbeats.next().await {
+    ///     if let HeartbeatEvent::Acknowledged { latency } = event {
+    ///         println!("round trip: {latency:?}");
+    ///         break;
+    ///     }
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn heartbeats(&self) -> Heartbeats {
+        let (subscriber, events) = mpsc::unbounded_channel();
+        let _ = self.inner.inbox.send(Input::Heartbeats(subscriber));
+        Heartbeats { events }
     }
 
     /// Opens the WebSocket connection and returns once it is open.
@@ -181,9 +212,27 @@ pub struct RealtimeClientBuilder {
     url: String,
     api_key: String,
     transport: Option<Arc<dyn WebSocketTransport>>,
+    heartbeat_interval: Duration,
 }
 
 impl RealtimeClientBuilder {
+    /// The time between heartbeats unless
+    /// [`RealtimeClientBuilder::heartbeat_interval`] sets another, as in
+    /// supabase-swift.
+    pub const DEFAULT_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(25);
+
+    /// Sets how often the client sends a heartbeat to keep the connection
+    /// alive: 25 seconds by default.
+    ///
+    /// When a heartbeat has no reply by the next one, the client treats the
+    /// socket as dead and closes it, so a dead socket is found within two
+    /// intervals. A lower value finds one sooner, at the cost of more
+    /// traffic.
+    pub fn heartbeat_interval(mut self, interval: Duration) -> Self {
+        self.heartbeat_interval = interval;
+        self
+    }
+
     /// Opens connections through `transport` instead of the default
     /// [`TungsteniteTransport`](crate::TungsteniteTransport).
     pub fn transport<T>(mut self, transport: T) -> Self
@@ -198,10 +247,16 @@ impl RealtimeClientBuilder {
     ///
     /// Fails with [`ErrorKind::InvalidConfiguration`] when the URL does not
     /// parse, has no host, or has a scheme other than `http`, `https`, `ws`
-    /// or `wss`; when it is called outside a Tokio runtime; and on wasm32
-    /// without a transport.
+    /// or `wss`; when the heartbeat interval is zero; when it is called
+    /// outside a Tokio runtime; and on wasm32 without a transport.
     pub fn build(self) -> Result<RealtimeClient> {
         let url = endpoint::websocket_url(&self.url, &self.api_key)?;
+        if self.heartbeat_interval.is_zero() {
+            return Err(RealtimeError::new(
+                ErrorKind::InvalidConfiguration,
+                "RealtimeClient configured with a heartbeat interval of zero",
+            ));
+        }
         let transport = match self.transport {
             Some(transport) => transport,
             None => default_transport()?,
@@ -209,7 +264,10 @@ impl RealtimeClientBuilder {
         has_runtime()?;
         let status = Arc::new(Mutex::new(RealtimeClientStatus::Disconnected(None)));
         let (inbox, inputs) = mpsc::unbounded_channel();
-        let shell = Shell::new(inbox.clone(), transport, url, Arc::clone(&status));
+        let options = Options {
+            heartbeat_interval: self.heartbeat_interval,
+        };
+        let shell = Shell::new(inbox.clone(), transport, url, options, Arc::clone(&status));
         shell::spawn(shell.run(inputs));
         Ok(RealtimeClient {
             inner: Arc::new(Inner {
@@ -226,6 +284,7 @@ impl fmt::Debug for RealtimeClientBuilder {
         f.debug_struct("RealtimeClientBuilder")
             .field("url", &self.url)
             .field("custom_transport", &self.transport.is_some())
+            .field("heartbeat_interval", &self.heartbeat_interval)
             .finish_non_exhaustive()
     }
 }
@@ -289,6 +348,28 @@ impl Stream for StatusChanges {
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         self.changes.poll_recv(cx)
+    }
+}
+
+/// The heartbeat cycle of a [`RealtimeClient`], from
+/// [`RealtimeClient::heartbeats`].
+#[derive(Debug)]
+pub struct Heartbeats {
+    events: mpsc::UnboundedReceiver<HeartbeatEvent>,
+}
+
+impl Heartbeats {
+    /// The next step, or `None` once the client is gone.
+    pub async fn next(&mut self) -> Option<HeartbeatEvent> {
+        self.events.recv().await
+    }
+}
+
+impl Stream for Heartbeats {
+    type Item = HeartbeatEvent;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.events.poll_recv(cx)
     }
 }
 

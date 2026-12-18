@@ -8,9 +8,10 @@ mod common;
 
 use std::time::Duration;
 
-use common::{HangingTransport, Server, WAIT, read_close};
-use futures_util::SinkExt;
-use supabase_realtime::{ErrorKind, RealtimeClient, RealtimeClientStatus};
+use common::{HangingTransport, Server, ServerSocket, WAIT, read_close};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use supabase_realtime::{ErrorKind, HeartbeatEvent, RealtimeClient, RealtimeClientStatus};
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::{
     Message,
@@ -233,5 +234,102 @@ fn refuses_to_build_outside_a_tokio_runtime() {
 #[tokio::test]
 async fn refuses_a_url_without_a_host() {
     let error = RealtimeClient::new("realtime/v1", "anon-key").unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidConfiguration, "{error:?}");
+}
+
+/// A client of `server` that sends a heartbeat every `interval`.
+fn client_with_heartbeat(server: &Server, interval: Duration) -> RealtimeClient {
+    RealtimeClient::builder(server.url(), "anon-key")
+        .heartbeat_interval(interval)
+        .build()
+        .unwrap()
+}
+
+/// The next text frame the server reads on `socket`, as JSON.
+async fn read_text(socket: &mut ServerSocket) -> Value {
+    loop {
+        match timeout(WAIT, socket.next()).await.expect("a frame") {
+            Some(Ok(Message::Text(text))) => return serde_json::from_str(&text).unwrap(),
+            Some(Ok(_)) => {}
+            other => panic!("the socket ended: {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn sends_a_heartbeat_on_the_phoenix_topic_after_an_interval() {
+    let server = Server::start().await;
+    let client = client_with_heartbeat(&server, Duration::from_millis(50));
+    let (connected, (mut socket, _)) = tokio::join!(client.connect(), server.accept());
+    connected.unwrap();
+    assert_eq!(
+        read_text(&mut socket).await,
+        json!([null, "1", "phoenix", "heartbeat", {}])
+    );
+}
+
+#[tokio::test]
+async fn reports_a_heartbeat_and_its_acknowledgement() {
+    let server = Server::start().await;
+    let client = client_with_heartbeat(&server, Duration::from_millis(50));
+    let mut heartbeats = client.heartbeats();
+    let (connected, (mut socket, _)) = tokio::join!(client.connect(), server.accept());
+    connected.unwrap();
+    read_text(&mut socket).await;
+    let reply = json!([null, "1", "phoenix", "phx_reply", {"status": "ok", "response": {}}]);
+    socket.send(Message::text(reply.to_string())).await.unwrap();
+    let sent = timeout(WAIT, heartbeats.next()).await.unwrap();
+    let acknowledged = timeout(WAIT, heartbeats.next()).await.unwrap();
+    assert_eq!(sent, Some(HeartbeatEvent::Sent));
+    assert!(
+        matches!(acknowledged, Some(HeartbeatEvent::Acknowledged { .. })),
+        "{acknowledged:?}"
+    );
+}
+
+#[tokio::test]
+async fn closes_the_socket_with_1001_when_a_heartbeat_has_no_reply() {
+    let server = Server::start().await;
+    let client = client_with_heartbeat(&server, Duration::from_millis(50));
+    let mut changes = client.status_changes();
+    let (connected, (mut socket, _)) = tokio::join!(client.connect(), server.accept());
+    connected.unwrap();
+    assert_eq!(
+        read_close(&mut socket).await,
+        Some((1001, "error: heartbeat timeout".to_owned()))
+    );
+    let error = loop {
+        let status = timeout(WAIT, changes.next()).await.unwrap().unwrap();
+        if let RealtimeClientStatus::Disconnected(Some(error)) = status {
+            break error;
+        }
+    };
+    assert_eq!(
+        (error.kind(), error.message()),
+        (ErrorKind::Timeout, "heartbeat timeout")
+    );
+}
+
+#[tokio::test]
+async fn reports_a_heartbeat_that_timed_out() {
+    let server = Server::start().await;
+    let client = client_with_heartbeat(&server, Duration::from_millis(50));
+    let mut heartbeats = client.heartbeats();
+    let (connected, (mut socket, _)) = tokio::join!(client.connect(), server.accept());
+    connected.unwrap();
+    read_close(&mut socket).await;
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        seen.push(timeout(WAIT, heartbeats.next()).await.unwrap().unwrap());
+    }
+    assert_eq!(seen, [HeartbeatEvent::Sent, HeartbeatEvent::TimedOut]);
+}
+
+#[tokio::test]
+async fn refuses_a_heartbeat_interval_of_zero() {
+    let error = RealtimeClient::builder("https://abc.supabase.co/realtime/v1", "anon-key")
+        .heartbeat_interval(Duration::ZERO)
+        .build()
+        .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::InvalidConfiguration, "{error:?}");
 }

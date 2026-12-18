@@ -95,6 +95,18 @@ fn events(stream: SplitStream<Socket>) -> impl futures_core::Stream<Item = WebSo
 struct TungsteniteSink(SplitSink<Socket, Message>);
 
 impl WebSocketSink for TungsteniteSink {
+    fn send(&mut self, frame: WebSocketFrame) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async move {
+            let message = match frame {
+                WebSocketFrame::Text(text) => Message::text(text),
+                WebSocketFrame::Binary(data) => Message::binary(data),
+            };
+            self.0.send(message).await.map_err(|error| {
+                RealtimeError::new(ErrorKind::Transport, error.to_string()).with_source(error)
+            })
+        })
+    }
+
     fn close(&mut self, code: u16, reason: String) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             let frame = CloseFrame {

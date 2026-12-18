@@ -3,8 +3,9 @@
 A Rust client for [Supabase Realtime]: broadcast, presence and Postgres
 changes over a WebSocket, on native targets and on `wasm32-unknown-unknown`.
 
-> **Status:** early development. The client connects, disconnects and
-> reports its status; channels come next. Do not use it in production.
+> **Status:** early development. The client connects, keeps the connection
+> alive with heartbeats, disconnects and reports its status; channels come
+> next. Do not use it in production.
 
 ## Example
 

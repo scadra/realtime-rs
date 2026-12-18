@@ -9,8 +9,9 @@
 use std::future::Future;
 
 use supabase_realtime::{
-    ErrorKind, RealtimeClient, RealtimeClientBuilder, RealtimeClientStatus, RealtimeError,
-    StatusChanges, TungsteniteTransport, WebSocketConnection, WebSocketEvent, WebSocketFrame,
+    ErrorKind, HeartbeatEvent, Heartbeats, RealtimeClient, RealtimeClientBuilder,
+    RealtimeClientStatus, RealtimeError, StatusChanges, TungsteniteTransport, WebSocketConnection,
+    WebSocketEvent, WebSocketFrame,
 };
 
 /// Checks that `T` is `Send + Sync`.
@@ -31,6 +32,8 @@ where
 #[test]
 fn the_public_types_are_send_and_sync() {
     send_sync::<ErrorKind>();
+    send_sync::<HeartbeatEvent>();
+    send_sync::<Heartbeats>();
     send_sync::<RealtimeClient>();
     send_sync::<RealtimeClientBuilder>();
     send_sync::<RealtimeClientStatus>();

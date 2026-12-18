@@ -42,6 +42,14 @@ pub trait WebSocketTransport: Send + Sync + 'static {
 
 /// The write half of a WebSocket connection.
 pub trait WebSocketSink: Send + 'static {
+    /// Sends `frame`, and returns once the transport has sent it. The client
+    /// sends one frame at a time, in order.
+    ///
+    /// Fails with an error of kind
+    /// [`ErrorKind::Transport`](crate::ErrorKind::Transport) when the
+    /// connection is gone.
+    fn send(&mut self, frame: WebSocketFrame) -> BoxFuture<'_, Result<()>>;
+
     /// Sends a close frame with `code` and `reason`, and returns once the
     /// transport has sent it. The connection's events end with
     /// [`WebSocketEvent::Closed`] afterwards.

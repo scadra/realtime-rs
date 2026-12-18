@@ -1,27 +1,43 @@
 //! Scenario tests of the machine: each feeds events and compares the whole
 //! effect vector.
 
-use super::{Effect, Event, Machine, Outcome, SocketId, WaiterId};
+use std::time::Duration;
+
+use super::{CoreTime, Effect, Event, Machine, Options, Outcome, SocketId, TimerId, WaiterId};
 use crate::{ErrorKind, RealtimeClientStatus, RealtimeError};
 
 mod connection;
+mod heartbeat;
 
-/// A machine under test.
+/// The heartbeat interval of the machine under test.
+const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(25);
+
+/// A machine under test, and the time of its next event.
 struct Harness {
     machine: Machine,
+    now: CoreTime,
 }
 
 impl Harness {
-    /// A disconnected machine.
+    /// A disconnected machine at time zero.
     fn new() -> Self {
         Harness {
-            machine: Machine::new(),
+            machine: Machine::new(Options {
+                heartbeat_interval: HEARTBEAT_INTERVAL,
+            }),
+            now: CoreTime::default(),
         }
     }
 
-    /// Hands `event` to the machine and returns its effects.
+    /// Hands `event` to the machine at the current time and returns its
+    /// effects.
     fn handle(&mut self, event: Event) -> Vec<Effect> {
-        self.machine.handle(event)
+        self.machine.handle(event, self.now)
+    }
+
+    /// Moves the time on by `by`.
+    fn advance(&mut self, by: Duration) {
+        self.now.elapsed += by;
     }
 
     /// A machine connected on `socket`, with every effect of getting there
@@ -34,6 +50,7 @@ impl Harness {
             [
                 Effect::PublishClientStatus(RealtimeClientStatus::Connected),
                 Effect::InstallSocket(socket),
+                Effect::Schedule(TimerId::Heartbeat, HEARTBEAT_INTERVAL),
                 Effect::Resume(WaiterId(1), Outcome::Success),
             ]
         );

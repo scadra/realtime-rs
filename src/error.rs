@@ -30,6 +30,9 @@ pub enum ErrorKind {
     /// [`RealtimeClient::disconnect`](crate::RealtimeClient::disconnect)
     /// interrupted the call. supabase-swift throws `CancellationError` there.
     Cancelled,
+    /// The server did not answer in time, such as a heartbeat with no reply
+    /// by the next one.
+    Timeout,
 }
 
 /// An error from the Realtime client.
@@ -94,6 +97,12 @@ impl RealtimeError {
             close_code: code,
             ..RealtimeError::new(ErrorKind::Transport, message)
         }
+    }
+
+    /// The error of a socket whose last heartbeat had no reply by the next
+    /// one, as supabase-swift's `heartbeatTimeout`.
+    pub(crate) fn heartbeat_timeout() -> Self {
+        RealtimeError::new(ErrorKind::Timeout, "heartbeat timeout")
     }
 
     /// The error of a call that a disconnect interrupted.

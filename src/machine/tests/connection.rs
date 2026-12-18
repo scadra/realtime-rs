@@ -28,6 +28,7 @@ fn opens_one_socket_for_two_connects_and_resumes_both_when_it_opens() {
         [
             Effect::PublishClientStatus(RealtimeClientStatus::Connected),
             Effect::InstallSocket(SocketId(1)),
+            Effect::Schedule(TimerId::Heartbeat, HEARTBEAT_INTERVAL),
             Effect::Resume(WaiterId(1), Outcome::Success),
             Effect::Resume(WaiterId(2), Outcome::Success),
         ]
@@ -118,6 +119,7 @@ fn closes_the_socket_with_the_code_and_reason_of_a_disconnect() {
                 code: Some(4000),
                 reason: "done".to_owned(),
             },
+            Effect::Cancel(TimerId::Heartbeat),
         ]
     );
 }
@@ -125,17 +127,21 @@ fn closes_the_socket_with_the_code_and_reason_of_a_disconnect() {
 #[test]
 fn closes_the_socket_with_a_default_reason_on_a_disconnect_without_one() {
     let mut harness = Harness::connected(SocketId(1));
-    let effects = harness.handle(Event::DisconnectRequested {
-        code: None,
-        reason: None,
-    });
     assert_eq!(
-        effects.last(),
-        Some(&Effect::CloseSocket {
-            socket: SocketId(1),
+        harness.handle(Event::DisconnectRequested {
             code: None,
-            reason: "Client disconnect".to_owned(),
-        })
+            reason: None,
+        }),
+        [
+            Effect::PublishClientStatus(RealtimeClientStatus::Disconnected(None)),
+            Effect::CancelAllTasks,
+            Effect::CloseSocket {
+                socket: SocketId(1),
+                code: None,
+                reason: "Client disconnect".to_owned(),
+            },
+            Effect::Cancel(TimerId::Heartbeat),
+        ]
     );
 }
 
@@ -180,6 +186,7 @@ fn stops_with_the_close_error_when_the_server_closes_the_socket() {
         [
             Effect::PublishClientStatus(RealtimeClientStatus::Disconnected(Some(closed))),
             Effect::StopSocketLoops,
+            Effect::Cancel(TimerId::Heartbeat),
         ]
     );
 }
@@ -225,6 +232,7 @@ fn resumes_a_cancelled_waiter_once_and_forgets_it() {
         [
             Effect::PublishClientStatus(RealtimeClientStatus::Connected),
             Effect::InstallSocket(SocketId(1)),
+            Effect::Schedule(TimerId::Heartbeat, HEARTBEAT_INTERVAL),
         ]
     );
 }

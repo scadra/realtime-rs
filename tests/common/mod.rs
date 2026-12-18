@@ -120,10 +120,17 @@ impl supabase_realtime::WebSocketTransport for HangingTransport {
     }
 }
 
-/// A sink whose close never completes.
+/// A sink whose sends and close never complete.
 struct HangingSink;
 
 impl supabase_realtime::WebSocketSink for HangingSink {
+    fn send(
+        &mut self,
+        _frame: supabase_realtime::WebSocketFrame,
+    ) -> supabase_realtime::BoxFuture<'_, supabase_realtime::Result<()>> {
+        Box::pin(std::future::pending())
+    }
+
     fn close(&mut self, _code: u16, _reason: String) -> supabase_realtime::BoxFuture<'_, ()> {
         Box::pin(std::future::pending())
     }

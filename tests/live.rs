@@ -1,4 +1,4 @@
-//! Connect, disconnect and status, through the public API, against a real
+//! Connect, disconnect, status and heartbeats, through the public API, against a real
 //! Realtime server: the local stack of `supabase start`, as supabase-swift's
 //! `RealtimeIntegrationTests`.
 //!
@@ -14,8 +14,12 @@
 
 mod common;
 
+use std::time::Duration;
+
 use common::WAIT;
-use supabase_realtime::{ErrorKind, RealtimeClient, RealtimeClientStatus, StatusChanges};
+use supabase_realtime::{
+    ErrorKind, HeartbeatEvent, RealtimeClient, RealtimeClientStatus, StatusChanges,
+};
 use tokio::time::timeout;
 
 /// The anon key of every `supabase start` stack, a public demo key.
@@ -115,4 +119,25 @@ async fn fails_a_connect_with_an_unknown_key_as_unauthorized() {
             "websocket upgrade failed with HTTP status 401"
         )
     );
+}
+
+#[tokio::test]
+#[ignore = "needs supabase start"]
+async fn gets_a_heartbeat_acknowledged_by_the_server() {
+    let client = RealtimeClient::builder(realtime_url(), ANON_KEY)
+        .heartbeat_interval(Duration::from_millis(200))
+        .build()
+        .unwrap();
+    let mut heartbeats = client.heartbeats();
+    client.connect().await.unwrap();
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        seen.push(timeout(WAIT, heartbeats.next()).await.unwrap().unwrap());
+    }
+    assert_eq!(seen[0], HeartbeatEvent::Sent);
+    assert!(
+        matches!(seen[1], HeartbeatEvent::Acknowledged { .. }),
+        "{seen:?}"
+    );
+    client.disconnect().await;
 }

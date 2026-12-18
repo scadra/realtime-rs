@@ -19,6 +19,7 @@ all-features = true
 [dependencies]
 futures-core = "0.3"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+serde_json = "1"
 tokio = { version = "1", default-features = false, features = ["sync"] }
 url = "2"
 

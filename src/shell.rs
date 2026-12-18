@@ -13,12 +13,13 @@ use futures_util::{
     StreamExt,
     future::{AbortHandle, abortable},
 };
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{self, mpsc, oneshot};
 
 use crate::{
-    RealtimeClientStatus, Result, WebSocketConnection, WebSocketEvent, WebSocketSink,
-    WebSocketTransport,
-    machine::{Effect, Event, Machine, Outcome, SocketId, WaiterId},
+    HeartbeatEvent, RealtimeClientStatus, Result, WebSocketConnection, WebSocketEvent,
+    WebSocketFrame, WebSocketSink, WebSocketTransport,
+    machine::{CoreTime, Effect, Event, Machine, Options, Outcome, SocketId, TimerId, WaiterId},
+    protocol::{self, Message},
     transport::Events,
 };
 
@@ -28,6 +29,10 @@ const NORMAL_CLOSURE: u16 = 1000;
 /// How long a close may take before the shell gives up on it, as
 /// supabase-swift's default `requestTimeout`.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The write half of a socket, shared by its writer task and the task that
+/// closes it.
+type SharedSink = Arc<sync::Mutex<Box<dyn WebSocketSink>>>;
 
 /// An input of the shell, from a client handle or from one of its tasks.
 pub(crate) enum Input {
@@ -57,6 +62,13 @@ pub(crate) enum Input {
         /// The open connection, or the failure.
         result: Result<WebSocketConnection>,
     },
+    /// The server sent a message on a socket.
+    MessageReceived {
+        /// The socket.
+        socket: SocketId,
+        /// The decoded message.
+        message: Message,
+    },
     /// The peer closed a socket, or it dropped.
     SocketClosed {
         /// The socket.
@@ -66,16 +78,36 @@ pub(crate) enum Input {
         /// The close reason; `None` when the peer sent none.
         reason: Option<String>,
     },
+    /// A timer is due.
+    TimerFired {
+        /// The timer.
+        id: TimerId,
+        /// The schedule it belongs to: a timer scheduled again since has a
+        /// newer one.
+        generation: u64,
+    },
     /// A new subscriber of the status.
     StatusChanges(mpsc::UnboundedSender<RealtimeClientStatus>),
+    /// A new subscriber of the heartbeat cycle.
+    Heartbeats(mpsc::UnboundedSender<HeartbeatEvent>),
     /// The last client handle is gone.
     Shutdown,
+}
+
+/// The task that sends the frames of the installed socket, in order.
+struct Writer {
+    /// Its queue of text frames.
+    queue: mpsc::UnboundedSender<String>,
+    /// Stops it; the frames still queued are dropped.
+    task: AbortHandle,
 }
 
 /// The shell's state. Only its task touches it, so it needs no lock, except
 /// for the status that client handles read.
 pub(crate) struct Shell {
     machine: Machine,
+    /// The time the machine's events are measured from.
+    clock: Clock,
     /// The sender the shell's tasks report through.
     inbox: mpsc::UnboundedSender<Input>,
     transport: Arc<dyn WebSocketTransport>,
@@ -84,43 +116,56 @@ pub(crate) struct Shell {
     /// The last status published, for `RealtimeClient::status`.
     status: Arc<Mutex<RealtimeClientStatus>>,
     status_subscribers: Vec<mpsc::UnboundedSender<RealtimeClientStatus>>,
+    heartbeat_subscribers: Vec<mpsc::UnboundedSender<HeartbeatEvent>>,
     waiters: HashMap<WaiterId, oneshot::Sender<Outcome>>,
     /// The last socket id issued.
     last_socket: u64,
     /// The connect attempt in flight.
     connect_attempt: Option<(SocketId, AbortHandle)>,
     /// The write half of each socket that is open and not closed.
-    sinks: HashMap<SocketId, Box<dyn WebSocketSink>>,
+    sinks: HashMap<SocketId, SharedSink>,
     /// The events of each socket that opened and is not installed yet.
     unread: HashMap<SocketId, Events>,
     /// The installed socket and the task that reads it.
     reader: Option<(SocketId, AbortHandle)>,
+    /// The task that writes to the installed socket.
+    writer: Option<Writer>,
+    /// Each pending timer, with its generation and the task that fires it.
+    timers: HashMap<TimerId, (u64, AbortHandle)>,
+    /// The last timer generation issued.
+    last_timer: u64,
     /// The caller of the `disconnect` being applied.
     disconnect_done: Option<oneshot::Sender<()>>,
 }
 
 impl Shell {
-    /// A shell that opens `url` through `transport` and publishes its status
-    /// to `status`.
+    /// A shell that opens `url` through `transport`, runs the machine with
+    /// `options`, and publishes its status to `status`.
     pub(crate) fn new(
         inbox: mpsc::UnboundedSender<Input>,
         transport: Arc<dyn WebSocketTransport>,
         url: String,
+        options: Options,
         status: Arc<Mutex<RealtimeClientStatus>>,
     ) -> Self {
         Shell {
-            machine: Machine::new(),
+            machine: Machine::new(options),
+            clock: Clock::start(),
             inbox,
             transport,
             url,
             status,
             status_subscribers: Vec::new(),
+            heartbeat_subscribers: Vec::new(),
             waiters: HashMap::new(),
             last_socket: 0,
             connect_attempt: None,
             sinks: HashMap::new(),
             unread: HashMap::new(),
             reader: None,
+            writer: None,
+            timers: HashMap::new(),
+            last_timer: 0,
             disconnect_done: None,
         }
     }
@@ -153,14 +198,29 @@ impl Shell {
             }
             Input::WaiterCancelled(waiter) => self.apply(Event::WaiterCancelled(waiter)),
             Input::ConnectEnded { socket, result } => self.connect_ended(socket, result),
+            Input::MessageReceived { socket, message } => {
+                if self.is_installed(socket) {
+                    self.apply(Event::MessageReceived(message));
+                }
+            }
             Input::SocketClosed {
                 socket,
                 code,
                 reason,
             } => {
                 self.sinks.remove(&socket);
-                if self.reader.as_ref().is_some_and(|(id, _)| *id == socket) {
+                if self.is_installed(socket) {
                     self.apply(Event::SocketClosed { code, reason });
+                }
+            }
+            Input::TimerFired { id, generation } => {
+                if self
+                    .timers
+                    .get(&id)
+                    .is_some_and(|(pending, _)| *pending == generation)
+                {
+                    self.timers.remove(&id);
+                    self.apply(Event::TimerFired(id));
                 }
             }
             Input::StatusChanges(subscriber) => {
@@ -169,15 +229,24 @@ impl Shell {
                     self.status_subscribers.push(subscriber);
                 }
             }
+            Input::Heartbeats(subscriber) => self.heartbeat_subscribers.push(subscriber),
             Input::Shutdown => self.shut_down(),
         }
+    }
+
+    /// Whether `socket` is the one being read.
+    fn is_installed(&self, socket: SocketId) -> bool {
+        self.reader.as_ref().is_some_and(|(id, _)| *id == socket)
     }
 
     /// Hands `event` to the machine and runs the effects it returns, in
     /// order. No effect hands the machine an event: the tasks it starts
     /// report through the inbox.
     fn apply(&mut self, event: Event) {
-        for effect in self.machine.handle(event) {
+        let now = CoreTime {
+            elapsed: self.clock.elapsed(),
+        };
+        for effect in self.machine.handle(event, now) {
             self.run_effect(effect);
         }
     }
@@ -204,6 +273,21 @@ impl Shell {
                 if let Some((_, attempt)) = self.connect_attempt.take() {
                     attempt.abort();
                 }
+                for (_, (_, timer)) in self.timers.drain() {
+                    timer.abort();
+                }
+            }
+            // Without a socket the message is dropped, as in supabase-swift.
+            Effect::Send(message) => {
+                if let Some(writer) = &self.writer {
+                    let _ = writer.queue.send(protocol::encode_text(&message));
+                }
+            }
+            Effect::Schedule(id, after) => self.schedule(id, after),
+            Effect::Cancel(id) => {
+                if let Some((_, timer)) = self.timers.remove(&id) {
+                    timer.abort();
+                }
             }
             Effect::Resume(waiter, outcome) => {
                 if let Some(reply) = self.waiters.remove(&waiter) {
@@ -215,6 +299,9 @@ impl Shell {
                 self.status_subscribers
                     .retain(|subscriber| subscriber.send(status.clone()).is_ok());
             }
+            Effect::PublishHeartbeat(event) => self
+                .heartbeat_subscribers
+                .retain(|subscriber| subscriber.send(event).is_ok()),
         }
     }
 
@@ -255,7 +342,7 @@ impl Shell {
             if let Ok(connection) = result {
                 let (sink, _) = connection.into_parts();
                 close(
-                    sink,
+                    Arc::new(sync::Mutex::new(sink)),
                     NORMAL_CLOSURE,
                     "Connection cancelled".to_owned(),
                     None,
@@ -267,7 +354,7 @@ impl Shell {
         match result {
             Ok(connection) => {
                 let (sink, events) = connection.into_parts();
-                self.sinks.insert(socket, sink);
+                self.sinks.insert(socket, Arc::new(sync::Mutex::new(sink)));
                 self.unread.insert(socket, events);
                 self.apply(Event::SocketOpened(socket));
             }
@@ -275,36 +362,49 @@ impl Shell {
         }
     }
 
-    /// Starts reading the socket that opened. Frames are not read yet; the
-    /// close comes back as [`Input::SocketClosed`].
+    /// Starts the tasks of the socket that opened: one reads its frames and
+    /// reports each message and the close through the inbox, one writes the
+    /// frames the machine sends.
     fn install_socket(&mut self, socket: SocketId) {
         self.stop_socket_loops();
-        let Some(mut events) = self.unread.remove(&socket) else {
+        let (Some(events), Some(sink)) = (self.unread.remove(&socket), self.sinks.get(&socket))
+        else {
             return;
         };
-        let inbox = self.inbox.clone();
-        let reader = spawn(async move {
-            let (code, reason) = loop {
-                match events.next().await {
-                    Some(WebSocketEvent::Closed { code, reason }) => break (code, reason),
-                    Some(WebSocketEvent::Frame(_)) => {}
-                    // A stream that ends without its close event dropped.
-                    None => break (None, None),
-                }
-            };
-            let _ = inbox.send(Input::SocketClosed {
-                socket,
-                code,
-                reason,
-            });
-        });
+        let reader = spawn(read(socket, events, self.inbox.clone()));
         self.reader = Some((socket, reader));
+        let (queue, frames) = mpsc::unbounded_channel();
+        let task = spawn(write(Arc::clone(sink), frames));
+        self.writer = Some(Writer { queue, task });
     }
 
-    /// Stops reading the installed socket.
+    /// Stops reading and writing the installed socket. Frames still queued
+    /// are dropped.
     fn stop_socket_loops(&mut self) {
         if let Some((_, reader)) = self.reader.take() {
             reader.abort();
+        }
+        if let Some(writer) = self.writer.take() {
+            writer.task.abort();
+        }
+    }
+
+    /// Starts timer `id`, which reports [`Input::TimerFired`] `after` from
+    /// now, and stops the pending one of the same id.
+    fn schedule(&mut self, id: TimerId, after: Duration) {
+        self.last_timer += 1;
+        let generation = self.last_timer;
+        let inbox = self.inbox.clone();
+        // The deadline is read here, not inside the task, so a task that
+        // starts late still fires `after` from the schedule, as in
+        // supabase-swift's `TimerTable`.
+        let wait = sleep(after);
+        let timer = spawn(async move {
+            wait.await;
+            let _ = inbox.send(Input::TimerFired { id, generation });
+        });
+        if let Some((_, pending)) = self.timers.insert(id, (generation, timer)) {
+            pending.abort();
         }
     }
 
@@ -314,27 +414,113 @@ impl Shell {
         if let Some((_, attempt)) = self.connect_attempt.take() {
             attempt.abort();
         }
+        for (_, (_, timer)) in self.timers.drain() {
+            timer.abort();
+        }
         for (_, sink) in self.sinks.drain() {
             close(sink, NORMAL_CLOSURE, "Client deallocated".to_owned(), None);
         }
     }
 }
 
+/// Reads the events of `socket`: reports each text message that decodes,
+/// then the close, through `inbox`.
+async fn read(socket: SocketId, mut events: Events, inbox: mpsc::UnboundedSender<Input>) {
+    let (code, reason) = loop {
+        match events.next().await {
+            Some(WebSocketEvent::Frame(WebSocketFrame::Text(text))) => {
+                // A frame that does not decode is dropped.
+                if let Ok(message) = protocol::decode_text(&text) {
+                    let _ = inbox.send(Input::MessageReceived { socket, message });
+                }
+            }
+            // Binary frames carry broadcasts, which channels read.
+            Some(WebSocketEvent::Frame(_)) => {}
+            Some(WebSocketEvent::Closed { code, reason }) => break (code, reason),
+            // A stream that ends without its close event dropped.
+            None => break (None, None),
+        }
+    };
+    let _ = inbox.send(Input::SocketClosed {
+        socket,
+        code,
+        reason,
+    });
+}
+
+/// Sends each text frame of `frames` on `sink`, one at a time. A failed send
+/// is dropped: the reader reports the socket that went away.
+async fn write(sink: SharedSink, mut frames: mpsc::UnboundedReceiver<String>) {
+    while let Some(text) = frames.recv().await {
+        let _ = sink.lock().await.send(WebSocketFrame::Text(text)).await;
+    }
+}
+
 /// Sends a close frame on `sink` in a task, then signals `done`. The task
 /// gives up after [`CLOSE_TIMEOUT`], so a peer that stops reading cannot
 /// hold a `disconnect` caller.
-fn close(
-    mut sink: Box<dyn WebSocketSink>,
-    code: u16,
-    reason: String,
-    done: Option<oneshot::Sender<()>>,
-) {
+fn close(sink: SharedSink, code: u16, reason: String, done: Option<oneshot::Sender<()>>) {
     spawn(async move {
-        within(CLOSE_TIMEOUT, sink.close(code, reason)).await;
+        within(CLOSE_TIMEOUT, async {
+            sink.lock().await.close(code, reason).await;
+        })
+        .await;
         if let Some(done) = done {
             let _ = done.send(());
         }
     });
+}
+
+/// The time since the shell started, which the machine's timers count in.
+// Native targets read Tokio's clock, which tests can pause.
+#[cfg(not(target_arch = "wasm32"))]
+struct Clock(tokio::time::Instant);
+
+// Native targets read Tokio's clock, which tests can pause.
+#[cfg(not(target_arch = "wasm32"))]
+impl Clock {
+    /// A clock that starts now.
+    fn start() -> Self {
+        Clock(tokio::time::Instant::now())
+    }
+
+    /// The time since the clock started.
+    fn elapsed(&self) -> Duration {
+        self.0.elapsed()
+    }
+}
+
+/// A clock that stays at zero: wasm32 has no clock here yet.
+// wasm32 has no Tokio clock; the browser transport of issue 6 brings one.
+#[cfg(target_arch = "wasm32")]
+struct Clock;
+
+// wasm32 has no Tokio clock; the browser transport of issue 6 brings one.
+#[cfg(target_arch = "wasm32")]
+impl Clock {
+    /// A clock at zero.
+    fn start() -> Self {
+        Clock
+    }
+
+    /// Zero.
+    fn elapsed(&self) -> Duration {
+        Duration::ZERO
+    }
+}
+
+/// A wait that ends `duration` from the call, not from its first poll.
+// Native targets time the wait with Tokio.
+#[cfg(not(target_arch = "wasm32"))]
+fn sleep(duration: Duration) -> tokio::time::Sleep {
+    tokio::time::sleep(duration)
+}
+
+/// A wait that never ends: wasm32 has no timer here yet.
+// wasm32 has no Tokio timer; the browser transport of issue 6 brings one.
+#[cfg(target_arch = "wasm32")]
+fn sleep(_duration: Duration) -> std::future::Pending<()> {
+    std::future::pending()
 }
 
 /// Runs `future` until it ends or `limit` passes.
@@ -373,6 +559,8 @@ where
 // These tests spawn tasks on Tokio, which wasm32 does not have.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
+    use tokio::time::timeout;
+
     use super::*;
     use crate::{BoxFuture, TungsteniteTransport};
 
@@ -380,22 +568,33 @@ mod tests {
     struct RecordingSink(mpsc::UnboundedSender<(u16, String)>);
 
     impl WebSocketSink for RecordingSink {
+        fn send(&mut self, _frame: WebSocketFrame) -> BoxFuture<'_, Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+
         fn close(&mut self, code: u16, reason: String) -> BoxFuture<'_, ()> {
             let _ = self.0.send((code, reason));
             Box::pin(async {})
         }
     }
 
-    #[tokio::test]
-    async fn closes_a_socket_that_a_newer_attempt_or_a_disconnect_replaced() {
-        let (inbox, _inputs) = mpsc::unbounded_channel();
-        let status = Arc::new(Mutex::new(RealtimeClientStatus::Disconnected(None)));
-        let mut shell = Shell::new(
+    /// A shell whose transport is never used.
+    fn shell(inbox: mpsc::UnboundedSender<Input>) -> Shell {
+        Shell::new(
             inbox,
             Arc::new(TungsteniteTransport::new()),
             "ws://127.0.0.1:1/realtime/v1/websocket".to_owned(),
-            status,
-        );
+            Options {
+                heartbeat_interval: Duration::from_secs(25),
+            },
+            Arc::new(Mutex::new(RealtimeClientStatus::Disconnected(None))),
+        )
+    }
+
+    #[tokio::test]
+    async fn closes_a_socket_that_a_newer_attempt_or_a_disconnect_replaced() {
+        let (inbox, _inputs) = mpsc::unbounded_channel();
+        let mut shell = shell(inbox);
         let (closes, mut closed) = mpsc::unbounded_channel();
         let connection =
             WebSocketConnection::new(RecordingSink(closes), futures_util::stream::pending());
@@ -407,5 +606,38 @@ mod tests {
             closed.recv().await,
             Some((NORMAL_CLOSURE, "Connection cancelled".to_owned()))
         );
+    }
+
+    #[tokio::test]
+    async fn fires_a_timer_from_its_schedule_even_when_its_task_starts_late() {
+        let (inbox, mut inputs) = mpsc::unbounded_channel();
+        let mut shell = shell(inbox);
+        let scheduled = tokio::time::Instant::now();
+        shell.schedule(TimerId::Heartbeat, Duration::from_millis(200));
+        // Blocks the only thread, so the timer's task cannot start.
+        std::thread::sleep(Duration::from_millis(150));
+        let input = timeout(Duration::from_secs(5), inputs.recv()).await;
+        assert!(
+            matches!(input, Ok(Some(Input::TimerFired { .. }))),
+            "a timer fired"
+        );
+        let elapsed = scheduled.elapsed();
+        assert!(elapsed < Duration::from_millis(300), "{elapsed:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fires_only_the_last_schedule_of_a_timer() {
+        let (inbox, mut inputs) = mpsc::unbounded_channel();
+        let mut shell = shell(inbox);
+        shell.schedule(TimerId::Heartbeat, Duration::from_secs(1));
+        shell.schedule(TimerId::Heartbeat, Duration::from_secs(2));
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let fired: Vec<_> = std::iter::from_fn(|| inputs.try_recv().ok())
+            .filter_map(|input| match input {
+                Input::TimerFired { generation, .. } => Some(generation),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(fired, [2]);
     }
 }

@@ -3,8 +3,8 @@
 //! A client for [Supabase Realtime]: broadcast, presence and Postgres changes
 //! over a WebSocket, on native targets and on `wasm32-unknown-unknown`.
 //!
-//! This crate is at an early stage: it connects and reports the connection
-//! status. The roadmap to 0.1.0 lists the work in order.
+//! This crate is at an early stage: it connects, keeps the connection alive
+//! with heartbeats, and reports the connection status. The roadmap to 0.1.0 lists the work in order.
 //!
 //! ## Design
 //!
@@ -23,14 +23,17 @@
 mod client;
 mod endpoint;
 mod error;
+mod heartbeat;
 mod machine;
+mod protocol;
 mod shell;
 mod status;
 mod transport;
 
-pub use client::{RealtimeClient, RealtimeClientBuilder, StatusChanges};
+pub use client::{Heartbeats, RealtimeClient, RealtimeClientBuilder, StatusChanges};
 pub use error::{ErrorKind, RealtimeError, Result};
 pub use futures_core;
+pub use heartbeat::HeartbeatEvent;
 pub use status::RealtimeClientStatus;
 // tokio-tungstenite opens sockets over TCP, which wasm32 does not have.
 #[cfg(not(target_arch = "wasm32"))]

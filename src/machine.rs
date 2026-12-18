@@ -3,14 +3,18 @@
 //!
 //! It decides everything and does nothing. [`Machine::handle`] updates the
 //! state and returns the effects for the shell to run, in order. It has no
-//! clock, no tasks and no socket, so a test drives it event by event and
-//! compares the effects with `==`.
+//! clock, no tasks and no socket: the shell passes the time in, and runs the
+//! timers. So a test drives it event by event and compares the effects with
+//! `==`.
 
 mod connection;
+mod inbound;
 #[cfg(test)]
 mod tests;
 
-use crate::{RealtimeClientStatus, RealtimeError};
+use std::time::Duration;
+
+use crate::{HeartbeatEvent, RealtimeClientStatus, RealtimeError, protocol::Message};
 
 /// One caller that waits in the shell until the machine ends its wait with
 /// [`Effect::Resume`]. The shell issues it.
@@ -21,6 +25,23 @@ pub(crate) struct WaiterId(pub(crate) u64);
 /// keeps the socket, which the machine cannot hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct SocketId(pub(crate) u64);
+
+/// When an event happens. The machine has no clock, so the shell passes the
+/// time in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CoreTime {
+    /// The time since the client was created.
+    pub(crate) elapsed: Duration,
+}
+
+/// A timer the machine starts with [`Effect::Schedule`]. Scheduling an id
+/// again replaces its pending timer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum TimerId {
+    /// The next heartbeat is due, and the previous one must have been
+    /// acknowledged.
+    Heartbeat,
+}
 
 /// How a wait ends.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,7 +56,7 @@ pub(crate) enum Outcome {
 }
 
 /// What happened, for the machine to handle.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Event {
     /// `connect` was called. The waiter resumes once the attempt ends.
     Connect {
@@ -60,13 +81,20 @@ pub(crate) enum Event {
         /// The close reason; `None` when the server sent none.
         reason: Option<String>,
     },
+    /// The current socket failed, such as a heartbeat that was never
+    /// acknowledged.
+    SocketFailed(RealtimeError),
+    /// The server sent a message on the current socket.
+    MessageReceived(Message),
+    /// A timer that the machine scheduled is due.
+    TimerFired(TimerId),
     /// A caller stopped waiting.
     WaiterCancelled(WaiterId),
 }
 
 /// What the shell does once the state is updated, in the order the machine
 /// returns them.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Effect {
     /// Starts a connect attempt, with a new [`SocketId`].
     OpenSocket,
@@ -83,12 +111,22 @@ pub(crate) enum Effect {
     },
     /// Stops reading the socket that went away.
     StopSocketLoops,
-    /// Cancels every task the client owns, a connect attempt in flight too.
+    /// Cancels every task the client owns: a connect attempt in flight and
+    /// the timers too.
     CancelAllTasks,
+    /// Sends a message on the current socket, after the ones sent before.
+    Send(Message),
+    /// Starts a timer that fires `after` from now, and replaces the pending
+    /// one of the same id.
+    Schedule(TimerId, Duration),
+    /// Stops a pending timer.
+    Cancel(TimerId),
     /// Ends the wait of a caller.
     Resume(WaiterId, Outcome),
     /// Publishes a new connection status.
     PublishClientStatus(RealtimeClientStatus),
+    /// Publishes a step of the heartbeat cycle.
+    PublishHeartbeat(HeartbeatEvent),
 }
 
 /// The state of the connection.
@@ -119,32 +157,69 @@ impl Connection {
     }
 }
 
+/// The settings the machine runs with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Options {
+    /// The time between heartbeats.
+    pub(crate) heartbeat_interval: Duration,
+}
+
+/// A heartbeat that the server has not acknowledged yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PendingHeartbeat {
+    /// Its ref, which the reply carries.
+    ref_: String,
+    /// When it was sent, for the latency.
+    sent_at: Duration,
+}
+
 /// The Realtime protocol as a synchronous state machine.
 #[derive(Debug)]
 pub(crate) struct Machine {
+    options: Options,
+    /// The time of the event being handled.
+    now: CoreTime,
     connection: Connection,
     /// The callers of `connect` waiting for the attempt in flight, in call
     /// order.
     connect_waiters: Vec<WaiterId>,
+    /// The last message ref issued; the next is one more.
+    last_ref: u64,
+    /// The heartbeat sent on the current socket that the server has not
+    /// acknowledged.
+    pending_heartbeat: Option<PendingHeartbeat>,
 }
 
 impl Machine {
-    /// A disconnected machine.
-    pub(crate) fn new() -> Self {
+    /// A disconnected machine that runs with `options`.
+    pub(crate) fn new(options: Options) -> Self {
         Machine {
+            options,
+            now: CoreTime::default(),
             connection: Connection::Disconnected(None),
             connect_waiters: Vec::new(),
+            last_ref: 0,
+            pending_heartbeat: None,
         }
     }
 
-    /// Handles `event` and returns the effects for the shell to run, in
-    /// order.
-    pub(crate) fn handle(&mut self, event: Event) -> Vec<Effect> {
+    /// Handles `event`, which happened at `at`, and returns the effects for
+    /// the shell to run, in order.
+    pub(crate) fn handle(&mut self, event: Event, at: CoreTime) -> Vec<Effect> {
+        self.now = at;
         match event {
             Event::Connect { waiter } => self.connect(waiter),
             Event::WaiterCancelled(waiter) => self.cancel_waiter(waiter),
+            Event::TimerFired(TimerId::Heartbeat) => self.heartbeat_timer_fired(),
+            Event::MessageReceived(message) => self.receive(message),
             event => self.transition_connection(event),
         }
+    }
+
+    /// A new message ref: `"1"`, `"2"`, and so on.
+    fn make_ref(&mut self) -> String {
+        self.last_ref += 1;
+        self.last_ref.to_string()
     }
 
     /// Ends the wait of a caller that stopped waiting, once: a later event
