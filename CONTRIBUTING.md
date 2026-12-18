@@ -11,7 +11,18 @@ The core is Sans-IO: its tests need no network and no Supabase stack.
 cargo test --all-features
 ```
 
-CI also runs them on wasm32 in Node. Install the test runner with the
+The tests of `tests/live.rs` run against a real Realtime server, the local
+stack of the [Supabase CLI](https://supabase.com/docs/guides/local-development),
+and are ignored by default. With Docker running:
+
+```sh
+cd tests
+supabase start -x studio,imgproxy,mailpit,storage-api,edge-runtime,logflare,vector,postgres-meta,supavisor,gotrue,postgrest
+cd ..
+cargo test --test live -- --ignored
+```
+
+CI also runs the tests on wasm32 in Node. Install the test runner with the
 wasm-bindgen version of `Cargo.lock`, then:
 
 ```sh

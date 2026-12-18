@@ -117,6 +117,44 @@ jobs:
       - name: Run tests
         run: cargo test --all-features
 
+  # Against a real Realtime server, the local stack of `supabase start`, as
+  # supabase-swift's integration tests. tests/live.rs is ignored elsewhere.
+  live:
+    name: Live (supabase start)
+    runs-on: ubuntu-latest
+    # A stuck image pull or healthcheck would otherwise hold the runner for 6 hours.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Set up toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      # Before the stack starts, so a build error fails fast.
+      - name: Build the live tests
+        run: cargo test --all-features --test live --no-run
+
+      - name: Set up the Supabase CLI
+        uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13 # v3.2.0
+        with:
+          version: latest
+
+      # Realtime needs only the database and the API gateway.
+      - name: Start Supabase
+        working-directory: tests
+        run: >-
+          supabase start -x studio,imgproxy,mailpit,storage-api,edge-runtime,logflare,vector,postgres-meta,supavisor,gotrue,postgrest
+
+      - name: Run the live tests
+        run: cargo test --all-features --test live -- --ignored
+
   # The core runs in the browser: its tests run on wasm32 too, in Node.
   wasm:
     name: Wasm

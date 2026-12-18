@@ -1,5 +1,8 @@
 //! A local WebSocket server that plays the Realtime server's side.
 
+// Each test file uses a different subset of these helpers.
+#![allow(dead_code)]
+
 use std::time::Duration;
 
 use futures_util::StreamExt;

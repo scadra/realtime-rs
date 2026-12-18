@@ -1,0 +1,118 @@
+//! Connect, disconnect and status, through the public API, against a real
+//! Realtime server: the local stack of `supabase start`, as supabase-swift's
+//! `RealtimeIntegrationTests`.
+//!
+//! The tests are ignored by default. To run them:
+//!
+//! ```sh
+//! cd tests && supabase start -x studio,imgproxy,mailpit,storage-api,edge-runtime,logflare,vector,postgres-meta,supavisor,gotrue,postgrest
+//! cargo test --test live -- --ignored
+//! ```
+
+// These tests use Tokio and TCP, which wasm32 does not have.
+#![cfg(not(target_arch = "wasm32"))]
+
+mod common;
+
+use common::WAIT;
+use supabase_realtime::{ErrorKind, RealtimeClient, RealtimeClientStatus, StatusChanges};
+use tokio::time::timeout;
+
+/// The anon key of every `supabase start` stack, a public demo key.
+const ANON_KEY: &str = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6ImFub24iLCJleHAiOjE5ODM4MTI5OTZ9.CRXP1A7WOeoJeXxjNni43kdQwgnWNReilDMblYTn_I0";
+
+/// The publishable key of every `supabase start` stack, a public demo key.
+const PUBLISHABLE_KEY: &str = "sb_publishable_ACJWlzQHlZjBrEguHvfOxg_3BJgxAaH";
+
+/// The Realtime URL of the stack: `SUPABASE_URL` when set, else the CLI's
+/// default API port.
+fn realtime_url() -> String {
+    let api = std::env::var("SUPABASE_URL").unwrap_or_else(|_| "http://127.0.0.1:54321".into());
+    format!("{}/realtime/v1", api.trim_end_matches('/'))
+}
+
+/// A client of the stack with `key`.
+fn client(key: &str) -> RealtimeClient {
+    RealtimeClient::new(realtime_url(), key).unwrap()
+}
+
+/// Reads the next `n` statuses of `changes`.
+async fn next_statuses(changes: &mut StatusChanges, n: usize) -> Vec<RealtimeClientStatus> {
+    let mut seen = Vec::new();
+    for _ in 0..n {
+        seen.push(timeout(WAIT, changes.next()).await.unwrap().unwrap());
+    }
+    seen
+}
+
+#[tokio::test]
+#[ignore = "needs supabase start"]
+async fn connects_and_disconnects() {
+    let client = client(ANON_KEY);
+    assert_eq!(client.status(), RealtimeClientStatus::Disconnected(None));
+    client.connect().await.unwrap();
+    assert_eq!(client.status(), RealtimeClientStatus::Connected);
+    client.disconnect().await;
+    assert_eq!(client.status(), RealtimeClientStatus::Disconnected(None));
+}
+
+#[tokio::test]
+#[ignore = "needs supabase start"]
+async fn streams_each_status_of_a_connection() {
+    let client = client(ANON_KEY);
+    let mut changes = client.status_changes();
+    client.connect().await.unwrap();
+    client.disconnect().await;
+    assert_eq!(
+        next_statuses(&mut changes, 4).await,
+        [
+            RealtimeClientStatus::Disconnected(None),
+            RealtimeClientStatus::Connecting { attempt: 1 },
+            RealtimeClientStatus::Connected,
+            RealtimeClientStatus::Disconnected(None),
+        ]
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs supabase start"]
+async fn keeps_one_connection_for_repeated_connects() {
+    let client = client(ANON_KEY);
+    let mut changes = client.status_changes();
+    for _ in 0..3 {
+        client.connect().await.unwrap();
+    }
+    client.disconnect().await;
+    assert_eq!(
+        next_statuses(&mut changes, 4).await,
+        [
+            RealtimeClientStatus::Disconnected(None),
+            RealtimeClientStatus::Connecting { attempt: 1 },
+            RealtimeClientStatus::Connected,
+            RealtimeClientStatus::Disconnected(None),
+        ]
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs supabase start"]
+async fn connects_with_a_publishable_key() {
+    let client = client(PUBLISHABLE_KEY);
+    client.connect().await.unwrap();
+    assert_eq!(client.status(), RealtimeClientStatus::Connected);
+    client.disconnect().await;
+}
+
+#[tokio::test]
+#[ignore = "needs supabase start"]
+async fn fails_a_connect_with_an_unknown_key_as_unauthorized() {
+    let client = client("not-a-key");
+    let error = client.connect().await.unwrap_err();
+    assert_eq!(
+        (error.kind(), error.message()),
+        (
+            ErrorKind::Unauthorized,
+            "websocket upgrade failed with HTTP status 401"
+        )
+    );
+}
