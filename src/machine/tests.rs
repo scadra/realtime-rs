@@ -17,6 +17,7 @@ mod connection;
 mod heartbeat;
 mod reconnect;
 mod subscribe;
+mod unsubscribe;
 
 /// The heartbeat interval of the machine under test.
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(25);
@@ -207,3 +208,31 @@ fn cancel_join_timeout(ref_: &str) -> Effect {
 
 /// The rejoin timer of the channel under test.
 const REJOIN: TimerId = TimerId::Rejoin { channel: CHANNEL };
+
+/// The `unsubscribe` of `waiter` on the channel under test.
+fn unsubscribe(waiter: WaiterId) -> Event {
+    Event::Unsubscribe {
+        channel: CHANNEL,
+        waiter,
+    }
+}
+
+/// The `phx_leave` with `ref_` that ends the join `join_ref` of the channel
+/// under test.
+fn leave(join_ref: &str, ref_: &str) -> Effect {
+    Effect::Send(Message {
+        join_ref: Some(join_ref.to_owned()),
+        ref_: Some(ref_.to_owned()),
+        topic: WIRE_TOPIC.to_owned(),
+        event: "phx_leave".to_owned(),
+        payload: serde_json::Map::new(),
+    })
+}
+
+/// The timeout of the leave `ref_` of the channel under test.
+fn leave_timeout(ref_: &str) -> TimerId {
+    TimerId::LeaveTimeout {
+        channel: CHANNEL,
+        ref_: ref_.to_owned(),
+    }
+}

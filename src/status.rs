@@ -76,6 +76,8 @@ pub enum RealtimeChannelStatus {
         /// Why the attempt failed.
         last_error: RealtimeError,
     },
+    /// The channel sent `phx_leave` and waits for the server to close it.
+    Unsubscribing,
     /// [`RealtimeChannel::subscribe`](crate::RealtimeChannel::subscribe)
     /// stopped because a retry cannot help. A new call starts over.
     Failed(RealtimeError),
@@ -95,7 +97,8 @@ impl RealtimeChannelStatus {
             RealtimeChannelStatus::Failed(error) => Some(error),
             RealtimeChannelStatus::Unsubscribed
             | RealtimeChannelStatus::Subscribing { .. }
-            | RealtimeChannelStatus::Subscribed => None,
+            | RealtimeChannelStatus::Subscribed
+            | RealtimeChannelStatus::Unsubscribing => None,
         }
     }
 }

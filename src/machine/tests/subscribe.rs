@@ -226,8 +226,9 @@ fn reads_a_refusal_whose_response_is_a_string() {
 }
 
 #[test]
-fn stops_waiting_for_a_caller_that_gave_up() {
+fn stops_waiting_for_a_caller_that_gave_up_while_another_waits() {
     let mut harness = joining();
+    harness.handle(subscribe(WaiterId(3)));
     assert_eq!(
         harness.handle(Event::WaiterCancelled(WaiterId(2))),
         [Effect::Resume(WaiterId(2), Outcome::Cancelled)]

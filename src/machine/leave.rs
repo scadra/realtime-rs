@@ -1,11 +1,162 @@
-//! The end of a join, as supabase-swift's `RealtimeCore+Leave.swift`: the
-//! server's `phx_close` and `phx_error`, a socket that went away, and a
-//! disconnect.
+//! The end of a join, as supabase-swift's `RealtimeCore+Leave.swift`:
+//! `unsubscribe`, the server's `phx_close` and `phx_error`, a socket that
+//! went away, and a disconnect.
 
-use super::{ChannelId, Connection, Effect, Event, Machine, Outcome, Phase};
+use serde_json::Map;
+
+use super::{ChannelId, Connection, Effect, Event, Machine, Outcome, Phase, TimerId, WaiterId};
 use crate::{RealtimeError, protocol::Message};
 
 impl Machine {
+    /// Leaves the channel for `waiter`. A subscribed channel sends
+    /// `phx_leave` and waits, bounded by the timeout, for the server's
+    /// `phx_close`. Any other channel ends its join at once.
+    pub(super) fn unsubscribe(&mut self, channel: ChannelId, waiter: WaiterId) -> Vec<Effect> {
+        self.leave(channel, Some(waiter))
+    }
+
+    /// Leaves the channel for `waiter`, or for no caller when a join rolls
+    /// back.
+    fn leave(&mut self, channel: ChannelId, waiter: Option<WaiterId>) -> Vec<Effect> {
+        let done: Vec<_> = waiter
+            .map(|waiter| Effect::Resume(waiter, Outcome::Success))
+            .into_iter()
+            .collect();
+        let is_connected = self.is_connected();
+        let Some(record) = self.channels.get_mut(&channel) else {
+            return done;
+        };
+        // A later subscribe is a new subscription, not a rejoin.
+        record.is_automatic_rejoin = false;
+        match record.phase.clone() {
+            Phase::Unsubscribed => done,
+            Phase::Failed(_) => {
+                let mut effects = self.set_phase(channel, Phase::Unsubscribed);
+                effects.extend(done);
+                effects
+            }
+            // This caller wants the channel to stay unsubscribed.
+            Phase::Leaving { .. } => {
+                record.leave_waiters.extend(waiter);
+                record
+                    .subscribe_waiters
+                    .drain(..)
+                    .map(|waiter| Effect::Resume(waiter, Outcome::Cancelled))
+                    .collect()
+            }
+            Phase::Subscribed { join_ref } if is_connected => {
+                record.leave_waiters.extend(waiter);
+                let wire_topic = record.wire_topic.clone();
+                let leave_ref = self.make_ref();
+                let mut effects = vec![Effect::Send(leave_message(
+                    wire_topic, &join_ref, &leave_ref,
+                ))];
+                effects.extend(self.set_phase(
+                    channel,
+                    Phase::Leaving {
+                        join_ref,
+                        leave_ref: leave_ref.clone(),
+                    },
+                ));
+                effects.push(Effect::Schedule(
+                    TimerId::LeaveTimeout {
+                        channel,
+                        ref_: leave_ref,
+                    },
+                    self.options.timeout,
+                ));
+                effects
+            }
+            // The server may not know the join, or the socket is gone, so
+            // `phx_close` may never come: leave without waiting.
+            Phase::Subscribed { .. }
+            | Phase::WaitingForSocket { .. }
+            | Phase::Joining { .. }
+            | Phase::WaitingToRetry { .. } => {
+                let join_ref = record.current_join_ref().map(str::to_owned);
+                let mut effects = join_ref
+                    .map(|join_ref| self.send_leave(channel, &join_ref))
+                    .unwrap_or_default();
+                effects.extend(self.end_join(channel, Outcome::Cancelled, Phase::Unsubscribed));
+                effects.extend(done);
+                effects
+            }
+        }
+    }
+
+    /// Rolls back the join in flight once no subscribe caller waits for it,
+    /// as `unsubscribe` does. A rejoin the client started goes on, and a
+    /// leave has nothing to roll back.
+    pub(super) fn roll_back_join_without_callers(&mut self, channel: ChannelId) -> Vec<Effect> {
+        let Some(record) = self.channels.get(&channel) else {
+            return Vec::new();
+        };
+        if !record.subscribe_waiters.is_empty() || record.is_automatic_rejoin {
+            return Vec::new();
+        }
+        match record.phase {
+            Phase::WaitingForSocket { .. }
+            | Phase::Joining { .. }
+            | Phase::WaitingToRetry { .. } => self.leave(channel, None),
+            Phase::Unsubscribed
+            | Phase::Subscribed { .. }
+            | Phase::Leaving { .. }
+            | Phase::Failed(_) => Vec::new(),
+        }
+    }
+
+    /// Ends the leave `ref_` of `channel`, which had no `phx_close` in time.
+    pub(super) fn leave_timed_out(&mut self, channel: ChannelId, ref_: &str) -> Vec<Effect> {
+        match self.channels.get(&channel).map(|record| &record.phase) {
+            Some(Phase::Leaving { leave_ref, .. }) if leave_ref == ref_ => {
+                self.leave_ended(channel, false)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Ends the leave in flight: its callers return, and the channel is
+    /// unsubscribed. A subscribe that came during the leave then joins
+    /// again. `cancel_timer` stops the leave timeout.
+    fn leave_ended(&mut self, channel: ChannelId, cancel_timer: bool) -> Vec<Effect> {
+        let Some(record) = self.channels.get_mut(&channel) else {
+            return Vec::new();
+        };
+        let Phase::Leaving { leave_ref, .. } = &record.phase else {
+            return Vec::new();
+        };
+        let timer = TimerId::LeaveTimeout {
+            channel,
+            ref_: leave_ref.clone(),
+        };
+        let rejoins = !record.subscribe_waiters.is_empty();
+        let mut effects: Vec<_> = record
+            .leave_waiters
+            .drain(..)
+            .map(|waiter| Effect::Resume(waiter, Outcome::Success))
+            .collect();
+        effects.extend(self.set_phase(channel, Phase::Unsubscribed));
+        if cancel_timer {
+            effects.push(Effect::Cancel(timer));
+        }
+        if rejoins {
+            effects.extend(self.send_join(channel, 1));
+        }
+        effects
+    }
+
+    /// Sends `phx_leave` for the join `join_ref` on a connected socket.
+    fn send_leave(&mut self, channel: ChannelId, join_ref: &str) -> Vec<Effect> {
+        if !self.is_connected() {
+            return Vec::new();
+        }
+        let Some(wire_topic) = self.channels.get(&channel).map(|r| r.wire_topic.clone()) else {
+            return Vec::new();
+        };
+        let ref_ = self.make_ref();
+        vec![Effect::Send(leave_message(wire_topic, join_ref, &ref_))]
+    }
+
     /// Applies `phx_close` for the current join of its channel: a join in
     /// flight fails, and a subscribed channel is unsubscribed.
     pub(super) fn receive_close(&mut self, message: &Message) -> Vec<Effect> {
@@ -40,7 +191,7 @@ impl Machine {
             }
             // No join is on the server yet.
             Phase::WaitingForSocket { .. } => return Vec::new(),
-            Phase::Unsubscribed | Phase::Failed(_) => {
+            Phase::Unsubscribed | Phase::Leaving { .. } | Phase::Failed(_) => {
                 return self.end_join_closed_by_server(channel);
             }
         };
@@ -51,7 +202,8 @@ impl Machine {
         effects
     }
 
-    /// Ends the join that the server closed. A join in flight fails with
+    /// Ends the join that the server closed. A leave is over, a join in
+    /// flight fails with
     /// [`ErrorKind::ChannelClosedByServer`](crate::ErrorKind::ChannelClosedByServer),
     /// and a subscribed channel is unsubscribed.
     fn end_join_closed_by_server(&mut self, channel: ChannelId) -> Vec<Effect> {
@@ -59,6 +211,7 @@ impl Machine {
             return Vec::new();
         };
         match record.phase {
+            Phase::Leaving { .. } => self.leave_ended(channel, true),
             Phase::WaitingForSocket { .. }
             | Phase::Joining { .. }
             | Phase::WaitingToRetry { .. } => {
@@ -114,25 +267,28 @@ impl Machine {
 
     /// Moves the channels on once the socket went away without a
     /// `disconnect`: a join in flight or waiting to retry, and a subscribed
-    /// channel, wait for the next socket, which joins them once.
+    /// channel, wait for the next socket, which joins them once, and a leave
+    /// is over.
     fn channels_lost_socket(&mut self) -> Vec<Effect> {
-        let lost: Vec<_> = self
-            .channels
-            .iter()
-            .filter_map(|(channel, record)| match record.phase {
-                Phase::Joining { attempt, .. } => Some((*channel, attempt)),
-                Phase::WaitingToRetry { attempt, .. } => Some((*channel, attempt + 1)),
-                Phase::Subscribed { .. } => Some((*channel, 1)),
-                Phase::Unsubscribed | Phase::WaitingForSocket { .. } | Phase::Failed(_) => None,
-            })
-            .collect();
+        let channels: Vec<_> = self.channels.keys().copied().collect();
         let mut effects = Vec::new();
-        for (channel, attempt) in lost {
-            if let Some(record) = self.channels.get_mut(&channel) {
-                if let Phase::Subscribed { .. } = record.phase {
-                    record.is_automatic_rejoin = true;
+        for channel in channels {
+            let Some(record) = self.channels.get_mut(&channel) else {
+                continue;
+            };
+            let attempt = match record.phase {
+                Phase::Leaving { .. } => {
+                    effects.extend(self.leave_ended(channel, true));
+                    continue;
                 }
-            }
+                Phase::Joining { attempt, .. } => attempt,
+                Phase::WaitingToRetry { attempt, .. } => attempt + 1,
+                Phase::Subscribed { .. } => {
+                    record.is_automatic_rejoin = true;
+                    1
+                }
+                Phase::Unsubscribed | Phase::WaitingForSocket { .. } | Phase::Failed(_) => continue,
+            };
             effects.extend(self.wait_for_next_socket(channel, attempt));
         }
         effects
@@ -154,7 +310,7 @@ impl Machine {
     /// Ends every join after `disconnect`. A subscribed channel, and a
     /// channel the client rejoins on its own, wait for the next socket, which
     /// joins them again, as supabase-js does. A subscribe in flight fails
-    /// instead of connecting again.
+    /// instead of connecting again, and a leave is over.
     pub(super) fn disconnect_channels(&mut self) -> Vec<Effect> {
         let channels: Vec<_> = self.channels.keys().copied().collect();
         let mut effects = Vec::new();
@@ -177,7 +333,14 @@ impl Machine {
                 Phase::WaitingForSocket { .. }
                 | Phase::Joining { .. }
                 | Phase::WaitingToRetry { .. }
-                | Phase::Subscribed { .. } => {
+                | Phase::Subscribed { .. }
+                | Phase::Leaving { .. } => {
+                    effects.extend(
+                        record
+                            .leave_waiters
+                            .drain(..)
+                            .map(|waiter| Effect::Resume(waiter, Outcome::Success)),
+                    );
                     effects.extend(self.end_join(
                         channel,
                         interrupted.clone(),
@@ -217,5 +380,16 @@ impl Machine {
         effects.extend(self.set_phase(channel, phase));
         effects.extend(timer.map(Effect::Cancel));
         effects
+    }
+}
+
+/// The `phx_leave` with `ref_` that ends the join `join_ref` on `wire_topic`.
+fn leave_message(wire_topic: String, join_ref: &str, ref_: &str) -> Message {
+    Message {
+        join_ref: Some(join_ref.to_owned()),
+        ref_: Some(ref_.to_owned()),
+        topic: wire_topic,
+        event: "phx_leave".to_owned(),
+        payload: Map::new(),
     }
 }

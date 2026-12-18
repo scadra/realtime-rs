@@ -180,3 +180,85 @@ async fn fails_a_subscribe_in_flight_once_the_client_is_gone() {
         (ErrorKind::NotConnected, "the realtime client was released")
     );
 }
+
+/// Sends the server's `phx_close` that ends the join `join_ref` of
+/// `room:lobby`, as the answer to the leave `ref_`.
+async fn close(socket: &mut ServerSocket, join_ref: &str, ref_: &str) {
+    let close = json!([join_ref, ref_, "realtime:room:lobby", "phx_close", {}]);
+    socket.send(Message::text(close.to_string())).await.unwrap();
+}
+
+#[tokio::test]
+async fn sends_a_leave_and_unsubscribes_once_the_server_closes_the_channel() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let (subscribed, mut socket) = tokio::join!(channel.subscribe(), accept_and_confirm(&server));
+    subscribed.unwrap();
+    let closed = async {
+        let leave = read_text(&mut socket).await;
+        close(&mut socket, "1", "2").await;
+        leave
+    };
+    let ((), leave) = tokio::join!(channel.unsubscribe(), closed);
+    assert_eq!(
+        (leave, channel.status()),
+        (
+            json!(["1", "2", "realtime:room:lobby", "phx_leave", {}]),
+            RealtimeChannelStatus::Unsubscribed
+        )
+    );
+}
+
+#[tokio::test]
+async fn stops_a_subscribe_in_flight_on_unsubscribe() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let stopped = async {
+        let (mut socket, _) = server.accept().await;
+        read_text(&mut socket).await;
+        channel.unsubscribe().await;
+        socket
+    };
+    let (subscribed, _socket) = tokio::join!(channel.subscribe(), stopped);
+    let error = subscribed.unwrap_err();
+    assert_eq!(
+        (error.kind(), error.message(), channel.status()),
+        (
+            ErrorKind::Cancelled,
+            "the channel was unsubscribed while it was subscribing",
+            RealtimeChannelStatus::Unsubscribed
+        )
+    );
+}
+
+#[tokio::test]
+async fn sends_a_leave_when_the_last_subscribe_is_dropped() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let (mut socket, _) = {
+        let subscribe = channel.subscribe();
+        let accepted = async {
+            let (mut socket, uri) = server.accept().await;
+            read_text(&mut socket).await;
+            (socket, uri)
+        };
+        tokio::select! {
+            _ = subscribe => unreachable!("the server never answers the join"),
+            accepted = accepted => accepted,
+        }
+    };
+    assert_eq!(
+        read_text(&mut socket).await,
+        json!(["1", "2", "realtime:room:lobby", "phx_leave", {}])
+    );
+}
+
+#[tokio::test]
+async fn returns_at_once_from_an_unsubscribe_once_the_client_is_gone() {
+    let server = Server::start().await;
+    let channel = client(&server).channel("room:lobby");
+    timeout(WAIT, channel.unsubscribe()).await.unwrap();
+}

@@ -28,7 +28,9 @@ pub enum ErrorKind {
     /// support. Nothing was sent.
     InvalidRequest,
     /// [`RealtimeClient::disconnect`](crate::RealtimeClient::disconnect)
-    /// interrupted the call. supabase-swift throws `CancellationError` there.
+    /// interrupted the call, or
+    /// [`RealtimeChannel::unsubscribe`](crate::RealtimeChannel::unsubscribe)
+    /// stopped a subscribe. supabase-swift throws `CancellationError` there.
     Cancelled,
     /// The server did not answer in time, such as a heartbeat with no reply
     /// by the next one, or a join with no reply within the timeout.
@@ -281,6 +283,14 @@ impl RealtimeError {
         RealtimeError::new(
             ErrorKind::ChannelError,
             "the server reported an error on the channel",
+        )
+    }
+
+    /// The error of a subscribe that an unsubscribe stopped.
+    pub(crate) fn unsubscribed_while_subscribing() -> Self {
+        RealtimeError::new(
+            ErrorKind::Cancelled,
+            "the channel was unsubscribed while it was subscribing",
         )
     }
 

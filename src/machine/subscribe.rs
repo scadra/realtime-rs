@@ -74,10 +74,12 @@ impl Machine {
                 record.subscribe_waiters.push(waiter);
                 self.transition_connection(Event::Connect { waiter: None })
             }
-            // The attempt in flight answers this caller too.
+            // The attempt in flight, or the join after the leave, answers
+            // this caller too.
             Phase::WaitingForSocket { .. }
             | Phase::Joining { .. }
-            | Phase::WaitingToRetry { .. } => {
+            | Phase::WaitingToRetry { .. }
+            | Phase::Leaving { .. } => {
                 record.subscribe_waiters.push(waiter);
                 Vec::new()
             }
@@ -86,7 +88,7 @@ impl Machine {
 
     /// Starts join attempt `attempt` of `channel`: sends `phx_join` on a
     /// connected socket, and waits for the socket otherwise.
-    fn send_join(&mut self, channel: ChannelId, attempt: u32) -> Vec<Effect> {
+    pub(super) fn send_join(&mut self, channel: ChannelId, attempt: u32) -> Vec<Effect> {
         if self.is_connected() {
             self.push_join(channel, attempt)
         } else {

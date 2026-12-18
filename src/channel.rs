@@ -14,7 +14,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::{
     RealtimeChannelStatus, RealtimeError, Result,
     client::{Inner, WaitGuard},
-    machine::{ChannelId, Outcome},
+    machine::{ChannelId, Outcome, WaiterId},
     shell::Input,
 };
 
@@ -117,35 +117,70 @@ impl RealtimeChannel {
     /// when the server closes the channel during the join; and with
     /// [`ErrorKind::NotConnected`](crate::ErrorKind::NotConnected) when
     /// [`RealtimeClient::disconnect`](crate::RealtimeClient::disconnect)
-    /// interrupts it or the client is gone.
+    /// interrupts it or the client is gone; and with
+    /// [`ErrorKind::Cancelled`](crate::ErrorKind::Cancelled) when
+    /// [`RealtimeChannel::unsubscribe`] stops it.
+    ///
+    /// Dropping the future of the last call of a join that is in flight
+    /// stops the join, as [`RealtimeChannel::unsubscribe`] does. A rejoin
+    /// the client started on its own goes on.
     pub async fn subscribe(&self) -> Result<()> {
-        let Some(client) = self.inner.client.upgrade() else {
-            return Err(RealtimeError::client_released());
-        };
+        let outcome = self
+            .wait_for(|waiter, reply| Input::Subscribe {
+                channel: self.inner.id,
+                topic: self.inner.topic.clone(),
+                waiter,
+                reply,
+            })
+            .await;
+        match outcome {
+            Some(Outcome::Success) => Ok(()),
+            Some(Outcome::Failure(error)) => Err(error),
+            Some(Outcome::Cancelled) => Err(RealtimeError::unsubscribed_while_subscribing()),
+            None => Err(RealtimeError::client_released()),
+        }
+    }
+
+    /// Leaves the topic, and returns once the channel is
+    /// [`RealtimeChannelStatus::Unsubscribed`]. Stops a subscribe in flight,
+    /// whose callers fail with
+    /// [`ErrorKind::Cancelled`](crate::ErrorKind::Cancelled).
+    ///
+    /// A subscribed channel sends `phx_leave` and waits for the server to
+    /// close the channel, for at most 10 seconds. Any other channel leaves
+    /// at once. The channel stays usable: [`RealtimeChannel::subscribe`]
+    /// joins again. Dropping the future stops the wait, not the leave. Once
+    /// the client is gone, the call returns at once.
+    pub async fn unsubscribe(&self) {
+        self.wait_for(|waiter, reply| Input::Unsubscribe {
+            channel: self.inner.id,
+            waiter,
+            reply,
+        })
+        .await;
+    }
+
+    /// Sends the shell the input that `input` makes for a new waiter, and
+    /// waits for its outcome. `None` once the client is gone.
+    async fn wait_for<F>(&self, input: F) -> Option<Outcome>
+    where
+        F: FnOnce(WaiterId, oneshot::Sender<Outcome>) -> Input,
+    {
+        let client = self.inner.client.upgrade()?;
         let waiter = client.next_waiter();
         // The call holds the inbox, not the client: a dropped client still
-        // shuts its task down, and the call then fails.
+        // shuts its task down, and the call then ends.
         let inbox = client.inbox.clone();
         drop(client);
         let (reply, outcome) = oneshot::channel();
-        let _ = inbox.send(Input::Subscribe {
-            channel: self.inner.id,
-            topic: self.inner.topic.clone(),
-            waiter,
-            reply,
-        });
+        let _ = inbox.send(input(waiter, reply));
         let mut guard = WaitGuard {
             inbox: &inbox,
             waiter: Some(waiter),
         };
         let outcome = outcome.await;
         guard.waiter = None;
-        match outcome {
-            Ok(Outcome::Success) => Ok(()),
-            Ok(Outcome::Failure(error)) => Err(error),
-            Ok(Outcome::Cancelled) => Err(RealtimeError::cancelled()),
-            Err(_) => Err(RealtimeError::client_released()),
-        }
+        outcome.ok()
     }
 }
 

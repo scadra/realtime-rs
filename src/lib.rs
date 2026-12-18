@@ -5,7 +5,7 @@
 //!
 //! This crate is at an early stage: it connects, keeps the connection alive
 //! with heartbeats, reconnects, reports the connection status, and
-//! subscribes channels. On wasm32
+//! subscribes and unsubscribes channels. On wasm32
 //! it opens its sockets through the WebSocket of its JavaScript host: a
 //! browser, a web worker, Deno, or Node 22 and later. The roadmap to 0.1.0 lists the work in order.
 //!

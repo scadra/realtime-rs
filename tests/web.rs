@@ -1,6 +1,6 @@
-//! Connect, disconnect, heartbeats and subscribe through the public API on wasm32, over
-//! the default transport, against the local stack of `supabase start`. They
-//! run in Node and in a headless browser.
+//! Connect, disconnect, heartbeats, subscribe and unsubscribe through the
+//! public API on wasm32, over the default transport, against the local stack
+//! of `supabase start`. They run in Node and in a headless browser.
 //!
 //! The tests are ignored by default. To run them, start the stack as
 //! `tests/live.rs` says, then:
@@ -140,5 +140,16 @@ async fn subscribes_two_channels_on_one_socket() {
             RealtimeChannelStatus::Subscribed
         )
     );
+    within_wait(client.disconnect()).await;
+}
+
+#[test]
+#[ignore = "needs supabase start"]
+async fn unsubscribes_once_the_server_closes_the_channel() {
+    let client = client(ANON_KEY);
+    let channel = client.channel("room:lobby");
+    within_wait(channel.subscribe()).await.unwrap();
+    within_wait(channel.unsubscribe()).await;
+    assert_eq!(channel.status(), RealtimeChannelStatus::Unsubscribed);
     within_wait(client.disconnect()).await;
 }

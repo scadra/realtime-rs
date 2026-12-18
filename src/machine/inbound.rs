@@ -27,7 +27,7 @@ impl Machine {
             .iter()
             .find(|(_, record)| {
                 record.wire_topic == topic
-                    && join_ref.is_none_or(|join_ref| record.current_join_ref() == Some(join_ref))
+                    && join_ref.is_none_or(|join_ref| record.inbound_join_ref() == Some(join_ref))
             })
             .map(|(channel, _)| *channel)
     }

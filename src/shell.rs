@@ -110,6 +110,15 @@ pub(crate) enum Input {
         /// Where the outcome goes.
         reply: oneshot::Sender<Outcome>,
     },
+    /// `unsubscribe` was called on a channel.
+    Unsubscribe {
+        /// The channel.
+        channel: ChannelId,
+        /// The caller.
+        waiter: WaiterId,
+        /// Where the outcome goes.
+        reply: oneshot::Sender<Outcome>,
+    },
     /// A new subscriber of the status of a channel.
     ChannelStatusChanges {
         /// The channel.
@@ -290,6 +299,14 @@ impl Shell {
                     topic,
                     waiter,
                 });
+            }
+            Input::Unsubscribe {
+                channel,
+                waiter,
+                reply,
+            } => {
+                self.waiters.insert(waiter, reply);
+                self.apply(Event::Unsubscribe { channel, waiter });
             }
             Input::ChannelStatusChanges {
                 channel,

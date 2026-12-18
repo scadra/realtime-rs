@@ -66,6 +66,13 @@ pub(crate) enum TimerId {
         /// The channel.
         channel: ChannelId,
     },
+    /// The leave `ref_` of `channel` had no `phx_close` in time.
+    LeaveTimeout {
+        /// The channel.
+        channel: ChannelId,
+        /// The ref of the leave.
+        ref_: String,
+    },
 }
 
 /// How a wait ends.
@@ -123,6 +130,13 @@ pub(crate) enum Event {
         /// Its topic, without the `realtime:` prefix.
         topic: String,
         /// The caller, which resumes once the join is confirmed or fails.
+        waiter: WaiterId,
+    },
+    /// `unsubscribe` was called on a channel.
+    Unsubscribe {
+        /// The channel.
+        channel: ChannelId,
+        /// The caller, which resumes once the channel is unsubscribed.
         waiter: WaiterId,
     },
 }
@@ -238,6 +252,8 @@ struct ChannelRecord {
     timed_out_join_ref: Option<String>,
     /// The callers of `subscribe` waiting for the join, in call order.
     subscribe_waiters: Vec<WaiterId>,
+    /// The callers of `unsubscribe` waiting for the leave, in call order.
+    leave_waiters: Vec<WaiterId>,
     /// Whether the client started the join in flight on its own, after a
     /// socket loss or a `phx_error`.
     is_automatic_rejoin: bool,
@@ -251,6 +267,7 @@ impl ChannelRecord {
             phase: Phase::Unsubscribed,
             timed_out_join_ref: None,
             subscribe_waiters: Vec::new(),
+            leave_waiters: Vec::new(),
             is_automatic_rejoin: false,
         }
     }
@@ -261,13 +278,25 @@ impl ChannelRecord {
         match &self.phase {
             Phase::Joining { ref_, .. } | Phase::Subscribed { join_ref: ref_ } => Some(ref_),
             Phase::WaitingToRetry { .. } => self.timed_out_join_ref.as_deref(),
-            Phase::Unsubscribed | Phase::WaitingForSocket { .. } | Phase::Failed(_) => None,
+            Phase::Unsubscribed
+            | Phase::WaitingForSocket { .. }
+            | Phase::Leaving { .. }
+            | Phase::Failed(_) => None,
+        }
+    }
+
+    /// The join ref that the server's frames for the channel carry: the join
+    /// a leave ends, or else the current join's.
+    fn inbound_join_ref(&self) -> Option<&str> {
+        match &self.phase {
+            Phase::Leaving { join_ref, .. } => Some(join_ref),
+            _ => self.current_join_ref(),
         }
     }
 
     /// The attempt with which the channel waits for the next socket after a
     /// `disconnect`, or `None` when its join ends there. A subscribed channel
-    /// and a rejoin the client started go on; a first join ends.
+    /// and a rejoin the client started go on; a first join and a leave end.
     fn next_socket_attempt_after_disconnect(&self) -> Option<u32> {
         match self.phase {
             Phase::Subscribed { .. } => Some(1),
@@ -277,7 +306,7 @@ impl ChannelRecord {
             Phase::WaitingToRetry { attempt, .. } => {
                 self.is_automatic_rejoin.then_some(attempt + 1)
             }
-            Phase::Unsubscribed | Phase::Failed(_) => None,
+            Phase::Unsubscribed | Phase::Leaving { .. } | Phase::Failed(_) => None,
         }
     }
 }
@@ -315,6 +344,14 @@ enum Phase {
         /// The ref of the join.
         join_ref: String,
     },
+    /// The leave `leave_ref` of the join `join_ref` waits for the server's
+    /// `phx_close`.
+    Leaving {
+        /// The ref of the join the leave ends.
+        join_ref: String,
+        /// The ref of the leave.
+        leave_ref: String,
+    },
     /// The subscribe stopped because a retry cannot help.
     Failed(RealtimeError),
 }
@@ -337,6 +374,7 @@ impl Phase {
                 last_error: last_error.clone(),
             },
             Phase::Subscribed { .. } => RealtimeChannelStatus::Subscribed,
+            Phase::Leaving { .. } => RealtimeChannelStatus::Unsubscribing,
             Phase::Failed(error) => RealtimeChannelStatus::Failed(error.clone()),
         }
     }
@@ -349,6 +387,10 @@ impl Phase {
                 ref_: ref_.clone(),
             }),
             Phase::WaitingToRetry { .. } => Some(TimerId::Rejoin { channel }),
+            Phase::Leaving { leave_ref, .. } => Some(TimerId::LeaveTimeout {
+                channel,
+                ref_: leave_ref.clone(),
+            }),
             Phase::Unsubscribed
             | Phase::WaitingForSocket { .. }
             | Phase::Subscribed { .. }
@@ -426,12 +468,16 @@ impl Machine {
                 self.join_timed_out(channel, &ref_)
             }
             Event::TimerFired(TimerId::Rejoin { channel }) => self.rejoin_timer_fired(channel),
+            Event::TimerFired(TimerId::LeaveTimeout { channel, ref_ }) => {
+                self.leave_timed_out(channel, &ref_)
+            }
             Event::MessageReceived(message) => self.receive(message),
             Event::Subscribe {
                 channel,
                 topic,
                 waiter,
             } => self.subscribe(channel, &topic, waiter),
+            Event::Unsubscribe { channel, waiter } => self.unsubscribe(channel, waiter),
         }
     }
 
@@ -442,17 +488,25 @@ impl Machine {
     }
 
     /// Ends the wait of a caller that stopped waiting, once: a later event
-    /// never resumes it. A waiter the machine already resumed is unknown,
-    /// so nothing happens.
+    /// never resumes it. The work the caller started goes on, except a
+    /// subscribe: once its last caller is gone, the join rolls back. A
+    /// waiter the machine already resumed is unknown, so nothing happens.
     fn cancel_waiter(&mut self, waiter: WaiterId) -> Vec<Effect> {
         if let Some(index) = self.connect_waiters.iter().position(|w| *w == waiter) {
             self.connect_waiters.remove(index);
             return vec![Effect::Resume(waiter, Outcome::Cancelled)];
         }
-        for record in self.channels.values_mut() {
+        for (channel, record) in &mut self.channels {
+            if let Some(index) = record.leave_waiters.iter().position(|w| *w == waiter) {
+                record.leave_waiters.remove(index);
+                return vec![Effect::Resume(waiter, Outcome::Cancelled)];
+            }
             if let Some(index) = record.subscribe_waiters.iter().position(|w| *w == waiter) {
                 record.subscribe_waiters.remove(index);
-                return vec![Effect::Resume(waiter, Outcome::Cancelled)];
+                let channel = *channel;
+                let mut effects = vec![Effect::Resume(waiter, Outcome::Cancelled)];
+                effects.extend(self.roll_back_join_without_callers(channel));
+                return effects;
             }
         }
         Vec::new()
