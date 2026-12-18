@@ -9,12 +9,16 @@
 
 mod connection;
 mod inbound;
+mod leave;
+mod subscribe;
 #[cfg(test)]
 mod tests;
 
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 
-use crate::{HeartbeatEvent, RealtimeClientStatus, RealtimeError, protocol::Message};
+use crate::{
+    HeartbeatEvent, RealtimeChannelStatus, RealtimeClientStatus, RealtimeError, protocol::Message,
+};
 
 /// One caller that waits in the shell until the machine ends its wait with
 /// [`Effect::Resume`]. The shell issues it.
@@ -25,6 +29,11 @@ pub(crate) struct WaiterId(pub(crate) u64);
 /// keeps the socket, which the machine cannot hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct SocketId(pub(crate) u64);
+
+/// One channel the client created. The shell issues it, and every event and
+/// effect for the channel carries it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct ChannelId(pub(crate) u64);
 
 /// When an event happens. The machine has no clock and no random source, so
 /// the shell passes both in.
@@ -38,13 +47,25 @@ pub(crate) struct CoreTime {
 
 /// A timer the machine starts with [`Effect::Schedule`]. Scheduling an id
 /// again replaces its pending timer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum TimerId {
     /// The next heartbeat is due, and the previous one must have been
     /// acknowledged.
     Heartbeat,
     /// The wait before the next reconnect attempt is over.
     Reconnect,
+    /// The join `ref_` of `channel` had no reply in time.
+    JoinTimeout {
+        /// The channel.
+        channel: ChannelId,
+        /// The ref of the join.
+        ref_: String,
+    },
+    /// The wait before the next join attempt of `channel` is over.
+    Rejoin {
+        /// The channel.
+        channel: ChannelId,
+    },
 }
 
 /// How a wait ends.
@@ -62,10 +83,11 @@ pub(crate) enum Outcome {
 /// What happened, for the machine to handle.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Event {
-    /// `connect` was called. The waiter resumes once the attempt ends.
+    /// `connect` was called, or a subscribe needs a socket. The waiter
+    /// resumes once the attempt ends.
     Connect {
-        /// The caller of `connect`.
-        waiter: WaiterId,
+        /// The caller of `connect`; `None` for a subscribe.
+        waiter: Option<WaiterId>,
     },
     /// The transport opened the socket of this attempt.
     SocketOpened(SocketId),
@@ -94,6 +116,15 @@ pub(crate) enum Event {
     TimerFired(TimerId),
     /// A caller stopped waiting.
     WaiterCancelled(WaiterId),
+    /// `subscribe` was called on a channel.
+    Subscribe {
+        /// The channel.
+        channel: ChannelId,
+        /// Its topic, without the `realtime:` prefix.
+        topic: String,
+        /// The caller, which resumes once the join is confirmed or fails.
+        waiter: WaiterId,
+    },
 }
 
 /// What the shell does once the state is updated, in the order the machine
@@ -131,6 +162,8 @@ pub(crate) enum Effect {
     PublishClientStatus(RealtimeClientStatus),
     /// Publishes a step of the heartbeat cycle.
     PublishHeartbeat(HeartbeatEvent),
+    /// Publishes a new status of a channel.
+    PublishChannelStatus(ChannelId, RealtimeChannelStatus),
 }
 
 /// The state of the connection.
@@ -181,10 +214,147 @@ impl Connection {
 }
 
 /// The settings the machine runs with.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Options {
     /// The time between heartbeats.
     pub(crate) heartbeat_interval: Duration,
+    /// How long a join waits for its reply, as supabase-swift's
+    /// `requestTimeout`.
+    pub(crate) timeout: Duration,
+    /// The client name and version that a join sends, as supabase-swift's
+    /// `X-Client-Info`.
+    pub(crate) version: String,
+}
+
+/// What the machine knows about one channel, as supabase-swift's
+/// `ChannelRecord`. The first subscribe creates it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ChannelRecord {
+    /// The topic on the WebSocket, with the `realtime:` prefix.
+    wire_topic: String,
+    phase: Phase,
+    /// The ref of the join that timed out while the channel waits to rejoin.
+    /// A late `ok` for it still confirms the join.
+    timed_out_join_ref: Option<String>,
+    /// The callers of `subscribe` waiting for the join, in call order.
+    subscribe_waiters: Vec<WaiterId>,
+    /// Whether the client started the join in flight on its own, after a
+    /// socket loss or a `phx_error`.
+    is_automatic_rejoin: bool,
+}
+
+impl ChannelRecord {
+    /// A channel of `topic` that has not joined.
+    fn new(topic: &str) -> Self {
+        ChannelRecord {
+            wire_topic: format!("realtime:{topic}"),
+            phase: Phase::Unsubscribed,
+            timed_out_join_ref: None,
+            subscribe_waiters: Vec::new(),
+            is_automatic_rejoin: false,
+        }
+    }
+
+    /// The ref of the join the server can still confirm, or already
+    /// confirmed: the frames of the channel carry it.
+    fn current_join_ref(&self) -> Option<&str> {
+        match &self.phase {
+            Phase::Joining { ref_, .. } | Phase::Subscribed { join_ref: ref_ } => Some(ref_),
+            Phase::WaitingToRetry { .. } => self.timed_out_join_ref.as_deref(),
+            Phase::Unsubscribed | Phase::WaitingForSocket { .. } | Phase::Failed(_) => None,
+        }
+    }
+
+    /// The attempt with which the channel waits for the next socket after a
+    /// `disconnect`, or `None` when its join ends there. A subscribed channel
+    /// and a rejoin the client started go on; a first join ends.
+    fn next_socket_attempt_after_disconnect(&self) -> Option<u32> {
+        match self.phase {
+            Phase::Subscribed { .. } => Some(1),
+            Phase::WaitingForSocket { attempt } | Phase::Joining { attempt, .. } => {
+                self.is_automatic_rejoin.then_some(attempt)
+            }
+            Phase::WaitingToRetry { attempt, .. } => {
+                self.is_automatic_rejoin.then_some(attempt + 1)
+            }
+            Phase::Unsubscribed | Phase::Failed(_) => None,
+        }
+    }
+}
+
+/// Where a channel is in its subscription, as supabase-swift's
+/// `ChannelRecord.Phase`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Phase {
+    /// No join, and none wanted.
+    Unsubscribed,
+    /// Join attempt `attempt` waits for an open socket.
+    WaitingForSocket {
+        /// The number of the attempt, from 1.
+        attempt: u32,
+    },
+    /// Join attempt `attempt` was sent with `ref_` and waits for its reply.
+    Joining {
+        /// The ref of the join.
+        ref_: String,
+        /// The number of the attempt, from 1.
+        attempt: u32,
+    },
+    /// Join attempt `attempt` failed with `last_error`; the next one goes
+    /// out after `retry_in`.
+    WaitingToRetry {
+        /// The number of the attempt that failed.
+        attempt: u32,
+        /// The wait before the next attempt.
+        retry_in: Duration,
+        /// Why the attempt failed.
+        last_error: RealtimeError,
+    },
+    /// The server confirmed the join `join_ref`.
+    Subscribed {
+        /// The ref of the join.
+        join_ref: String,
+    },
+    /// The subscribe stopped because a retry cannot help.
+    Failed(RealtimeError),
+}
+
+impl Phase {
+    /// The status the channel publishes in this phase.
+    fn status(&self) -> RealtimeChannelStatus {
+        match self {
+            Phase::Unsubscribed => RealtimeChannelStatus::Unsubscribed,
+            Phase::WaitingForSocket { attempt } | Phase::Joining { attempt, .. } => {
+                RealtimeChannelStatus::Subscribing { attempt: *attempt }
+            }
+            Phase::WaitingToRetry {
+                attempt,
+                retry_in,
+                last_error,
+            } => RealtimeChannelStatus::Resubscribing {
+                attempt: *attempt,
+                retry_in: *retry_in,
+                last_error: last_error.clone(),
+            },
+            Phase::Subscribed { .. } => RealtimeChannelStatus::Subscribed,
+            Phase::Failed(error) => RealtimeChannelStatus::Failed(error.clone()),
+        }
+    }
+
+    /// The timer of `channel` that this phase waits on, if any.
+    fn timer(&self, channel: ChannelId) -> Option<TimerId> {
+        match self {
+            Phase::Joining { ref_, .. } => Some(TimerId::JoinTimeout {
+                channel,
+                ref_: ref_.clone(),
+            }),
+            Phase::WaitingToRetry { .. } => Some(TimerId::Rejoin { channel }),
+            Phase::Unsubscribed
+            | Phase::WaitingForSocket { .. }
+            | Phase::Subscribed { .. }
+            | Phase::Failed(_) => None,
+        }
+    }
 }
 
 /// A heartbeat that the server has not acknowledged yet.
@@ -211,6 +381,8 @@ pub(crate) struct Machine {
     /// The heartbeat sent on the current socket that the server has not
     /// acknowledged.
     pending_heartbeat: Option<PendingHeartbeat>,
+    /// The channels that subscribed at least once.
+    channels: BTreeMap<ChannelId, ChannelRecord>,
 }
 
 impl Machine {
@@ -223,6 +395,7 @@ impl Machine {
             connect_waiters: Vec::new(),
             last_ref: 0,
             pending_heartbeat: None,
+            channels: BTreeMap::new(),
         }
     }
 
@@ -233,10 +406,32 @@ impl Machine {
         match event {
             Event::Connect { waiter } => self.connect(waiter),
             Event::WaiterCancelled(waiter) => self.cancel_waiter(waiter),
+            Event::SocketOpened(_) | Event::SocketOpenFailed(_) => {
+                let previous = self.connection.clone();
+                let mut effects = self.transition_connection(event);
+                if self.connection != previous {
+                    effects.extend(self.connect_attempt_ended());
+                }
+                effects
+            }
+            Event::SocketClosed { .. } | Event::SocketFailed(_) => self.socket_went_away(event),
+            Event::DisconnectRequested { .. } => {
+                let mut effects = self.transition_connection(event);
+                effects.extend(self.disconnect_channels());
+                effects
+            }
             Event::TimerFired(TimerId::Heartbeat) => self.heartbeat_timer_fired(),
             Event::TimerFired(TimerId::Reconnect) => self.transition_connection(event),
+            Event::TimerFired(TimerId::JoinTimeout { channel, ref_ }) => {
+                self.join_timed_out(channel, &ref_)
+            }
+            Event::TimerFired(TimerId::Rejoin { channel }) => self.rejoin_timer_fired(channel),
             Event::MessageReceived(message) => self.receive(message),
-            event => self.transition_connection(event),
+            Event::Subscribe {
+                channel,
+                topic,
+                waiter,
+            } => self.subscribe(channel, &topic, waiter),
         }
     }
 
@@ -250,10 +445,16 @@ impl Machine {
     /// never resumes it. A waiter the machine already resumed is unknown,
     /// so nothing happens.
     fn cancel_waiter(&mut self, waiter: WaiterId) -> Vec<Effect> {
-        let Some(index) = self.connect_waiters.iter().position(|w| *w == waiter) else {
-            return Vec::new();
-        };
-        self.connect_waiters.remove(index);
-        vec![Effect::Resume(waiter, Outcome::Cancelled)]
+        if let Some(index) = self.connect_waiters.iter().position(|w| *w == waiter) {
+            self.connect_waiters.remove(index);
+            return vec![Effect::Resume(waiter, Outcome::Cancelled)];
+        }
+        for record in self.channels.values_mut() {
+            if let Some(index) = record.subscribe_waiters.iter().position(|w| *w == waiter) {
+                record.subscribe_waiters.remove(index);
+                return vec![Effect::Resume(waiter, Outcome::Cancelled)];
+            }
+        }
+        Vec::new()
     }
 }

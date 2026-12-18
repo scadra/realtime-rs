@@ -16,9 +16,11 @@ use futures_util::{
 use tokio::sync::{self, mpsc, oneshot};
 
 use crate::{
-    HeartbeatEvent, RealtimeClientStatus, Result, WebSocketConnection, WebSocketEvent,
-    WebSocketFrame, WebSocketSink, WebSocketTransport,
-    machine::{CoreTime, Effect, Event, Machine, Options, Outcome, SocketId, TimerId, WaiterId},
+    HeartbeatEvent, RealtimeChannelStatus, RealtimeClientStatus, Result, WebSocketConnection,
+    WebSocketEvent, WebSocketFrame, WebSocketSink, WebSocketTransport,
+    machine::{
+        ChannelId, CoreTime, Effect, Event, Machine, Options, Outcome, SocketId, TimerId, WaiterId,
+    },
     protocol::{self, Message},
     transport::Events,
 };
@@ -90,8 +92,40 @@ pub(crate) enum Input {
     StatusChanges(mpsc::UnboundedSender<RealtimeClientStatus>),
     /// A new subscriber of the heartbeat cycle.
     Heartbeats(mpsc::UnboundedSender<HeartbeatEvent>),
+    /// `channel` was created, with the status that its handles read.
+    ChannelCreated {
+        /// The channel.
+        channel: ChannelId,
+        /// Where its status goes.
+        status: Arc<Mutex<RealtimeChannelStatus>>,
+    },
+    /// `subscribe` was called on a channel.
+    Subscribe {
+        /// The channel.
+        channel: ChannelId,
+        /// Its topic.
+        topic: String,
+        /// The caller.
+        waiter: WaiterId,
+        /// Where the outcome goes.
+        reply: oneshot::Sender<Outcome>,
+    },
+    /// A new subscriber of the status of a channel.
+    ChannelStatusChanges {
+        /// The channel.
+        channel: ChannelId,
+        /// The subscriber.
+        subscriber: mpsc::UnboundedSender<RealtimeChannelStatus>,
+    },
     /// The last client handle is gone.
     Shutdown,
+}
+
+/// The status of a channel, as the shell publishes it.
+struct ChannelStatus {
+    /// The last status published, for `RealtimeChannel::status`.
+    current: Arc<Mutex<RealtimeChannelStatus>>,
+    subscribers: Vec<mpsc::UnboundedSender<RealtimeChannelStatus>>,
 }
 
 /// The task that sends the frames of the installed socket, in order.
@@ -117,6 +151,8 @@ pub(crate) struct Shell {
     status: Arc<Mutex<RealtimeClientStatus>>,
     status_subscribers: Vec<mpsc::UnboundedSender<RealtimeClientStatus>>,
     heartbeat_subscribers: Vec<mpsc::UnboundedSender<HeartbeatEvent>>,
+    /// The status of each channel created.
+    channels: HashMap<ChannelId, ChannelStatus>,
     waiters: HashMap<WaiterId, oneshot::Sender<Outcome>>,
     /// The last socket id issued.
     last_socket: u64,
@@ -157,6 +193,7 @@ impl Shell {
             status,
             status_subscribers: Vec::new(),
             heartbeat_subscribers: Vec::new(),
+            channels: HashMap::new(),
             waiters: HashMap::new(),
             last_socket: 0,
             connect_attempt: None,
@@ -186,7 +223,9 @@ impl Shell {
         match input {
             Input::Connect { waiter, reply } => {
                 self.waiters.insert(waiter, reply);
-                self.apply(Event::Connect { waiter });
+                self.apply(Event::Connect {
+                    waiter: Some(waiter),
+                });
             }
             Input::Disconnect { code, reason, done } => {
                 self.disconnect_done = Some(done);
@@ -230,6 +269,43 @@ impl Shell {
                 }
             }
             Input::Heartbeats(subscriber) => self.heartbeat_subscribers.push(subscriber),
+            Input::ChannelCreated { channel, status } => {
+                self.channels.insert(
+                    channel,
+                    ChannelStatus {
+                        current: status,
+                        subscribers: Vec::new(),
+                    },
+                );
+            }
+            Input::Subscribe {
+                channel,
+                topic,
+                waiter,
+                reply,
+            } => {
+                self.waiters.insert(waiter, reply);
+                self.apply(Event::Subscribe {
+                    channel,
+                    topic,
+                    waiter,
+                });
+            }
+            Input::ChannelStatusChanges {
+                channel,
+                subscriber,
+            } => {
+                if let Some(status) = self.channels.get_mut(&channel) {
+                    let current = status
+                        .current
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .clone();
+                    if subscriber.send(current).is_ok() {
+                        status.subscribers.push(subscriber);
+                    }
+                }
+            }
             Input::Shutdown => self.shut_down(),
         }
     }
@@ -240,14 +316,16 @@ impl Shell {
     }
 
     /// Hands `event` to the machine and runs the effects it returns, in
-    /// order. No effect hands the machine an event: the tasks it starts
+    /// order, except that the callers resume last: a caller that returns
+    /// then reads the status the same event published, as on supabase-swift's
+    /// actor. No effect hands the machine an event: the tasks it starts
     /// report through the inbox.
     fn apply(&mut self, event: Event) {
         let now = CoreTime {
             elapsed: self.clock.elapsed(),
             jitter: jitter(),
         };
-        for effect in self.machine.handle(event, now) {
+        for effect in in_run_order(self.machine.handle(event, now)) {
             self.run_effect(effect);
         }
     }
@@ -303,6 +381,17 @@ impl Shell {
             Effect::PublishHeartbeat(event) => self
                 .heartbeat_subscribers
                 .retain(|subscriber| subscriber.send(event).is_ok()),
+            Effect::PublishChannelStatus(channel, status) => {
+                if let Some(published) = self.channels.get_mut(&channel) {
+                    *published
+                        .current
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner) = status.clone();
+                    published
+                        .subscribers
+                        .retain(|subscriber| subscriber.send(status.clone()).is_ok());
+                }
+            }
         }
     }
 
@@ -400,9 +489,13 @@ impl Shell {
         // starts late still fires `after` from the schedule, as in
         // supabase-swift's `TimerTable`.
         let wait = sleep(after);
+        let fired = id.clone();
         let timer = spawn(async move {
             wait.await;
-            let _ = inbox.send(Input::TimerFired { id, generation });
+            let _ = inbox.send(Input::TimerFired {
+                id: fired,
+                generation,
+            });
         });
         if let Some((_, pending)) = self.timers.insert(id, (generation, timer)) {
             pending.abort();
@@ -476,6 +569,16 @@ async fn write(sink: SharedSink, mut frames: mpsc::UnboundedReceiver<String>) {
     while let Some(text) = frames.recv().await {
         let _ = sink.lock().await.send(WebSocketFrame::Text(text)).await;
     }
+}
+
+/// The effects of one event in the order the shell runs them: the machine's
+/// order, with every [`Effect::Resume`] moved to the end.
+fn in_run_order(effects: Vec<Effect>) -> Vec<Effect> {
+    let (resumes, mut effects): (Vec<_>, Vec<_>) = effects
+        .into_iter()
+        .partition(|effect| matches!(effect, Effect::Resume(..)));
+    effects.extend(resumes);
+    effects
 }
 
 /// Sends a close frame on `sink` in a task, then signals `done`. The task
@@ -632,9 +735,30 @@ mod tests {
             "ws://127.0.0.1:1/realtime/v1/websocket".to_owned(),
             Options {
                 heartbeat_interval: Duration::from_secs(25),
+                timeout: Duration::from_secs(10),
+                version: "realtime-rs/test".to_owned(),
             },
             Arc::new(Mutex::new(RealtimeClientStatus::Disconnected(None))),
         )
+    }
+
+    #[test]
+    fn resumes_the_callers_after_the_other_effects_of_an_event() {
+        let effects = in_run_order(vec![
+            Effect::Resume(WaiterId(1), Outcome::Success),
+            Effect::PublishClientStatus(RealtimeClientStatus::Connected),
+            Effect::Resume(WaiterId(2), Outcome::Success),
+            Effect::OpenSocket,
+        ]);
+        assert_eq!(
+            effects,
+            [
+                Effect::PublishClientStatus(RealtimeClientStatus::Connected),
+                Effect::OpenSocket,
+                Effect::Resume(WaiterId(1), Outcome::Success),
+                Effect::Resume(WaiterId(2), Outcome::Success),
+            ]
+        );
     }
 
     #[tokio::test]

@@ -1,0 +1,364 @@
+//! The join of a channel, as supabase-swift's `RealtimeCore+Subscribe.swift`:
+//! `phx_join`, its reply or its timeout, and the rejoins that follow.
+
+use std::time::Duration;
+
+use serde_json::{Map, Value, json};
+
+use super::{
+    ChannelId, ChannelRecord, Connection, Effect, Event, Machine, Outcome, Phase, TimerId,
+    WaiterId, inbound,
+};
+use crate::{RealtimeError, error::JoinRecovery, protocol::Message};
+
+/// The waits between join attempts after a timeout, a lost connection, or a
+/// join error that may pass, as supabase-swift's `rejoinBackoff`. The last
+/// step repeats.
+const REJOIN_STEPS: [Duration; 4] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(5),
+    Duration::from_secs(10),
+];
+
+/// The wait before the next join attempt after the server applied a rate
+/// limit, as supabase-swift's `rateLimitBackoff`.
+const RATE_LIMIT_BACKOFF: Duration = Duration::from_secs(30);
+
+/// The wait after join attempt `attempt` failed. Attempts below 1 count as 1.
+pub(super) fn rejoin_delay(attempt: u32) -> Duration {
+    let step = usize::try_from(attempt.max(1) - 1).unwrap_or(usize::MAX);
+    REJOIN_STEPS[step.min(REJOIN_STEPS.len() - 1)]
+}
+
+/// The payload of a `phx_join`, with the defaults of supabase-swift's
+/// `RealtimeJoinConfig`. The options of broadcast, presence, Postgres
+/// changes and private channels come with their issues.
+fn join_payload(version: &str) -> Map<String, Value> {
+    let config = json!({
+        "broadcast": {"ack": false, "self": false, "replication_ready": false},
+        "presence": {"key": "", "enabled": false},
+        "postgres_changes": [],
+        "private": false,
+    });
+    Map::from_iter([
+        ("config".to_owned(), config),
+        ("version".to_owned(), Value::from(version)),
+    ])
+}
+
+impl Machine {
+    /// Starts a subscription, or joins the one in flight. A subscribed
+    /// channel resumes the caller at once.
+    pub(super) fn subscribe(
+        &mut self,
+        channel: ChannelId,
+        topic: &str,
+        waiter: WaiterId,
+    ) -> Vec<Effect> {
+        let is_stopped = self.is_stopped();
+        let record = self
+            .channels
+            .entry(channel)
+            .or_insert_with(|| ChannelRecord::new(topic));
+        match record.phase {
+            Phase::Subscribed { .. } => vec![Effect::Resume(waiter, Outcome::Success)],
+            Phase::Unsubscribed | Phase::Failed(_) => {
+                record.subscribe_waiters.push(waiter);
+                record.is_automatic_rejoin = false;
+                self.send_join(channel, 1)
+            }
+            // After `disconnect` or a 4000 to 4999 close, no socket comes
+            // until a connect.
+            Phase::WaitingForSocket { .. } if is_stopped => {
+                record.subscribe_waiters.push(waiter);
+                self.transition_connection(Event::Connect { waiter: None })
+            }
+            // The attempt in flight answers this caller too.
+            Phase::WaitingForSocket { .. }
+            | Phase::Joining { .. }
+            | Phase::WaitingToRetry { .. } => {
+                record.subscribe_waiters.push(waiter);
+                Vec::new()
+            }
+        }
+    }
+
+    /// Starts join attempt `attempt` of `channel`: sends `phx_join` on a
+    /// connected socket, and waits for the socket otherwise.
+    fn send_join(&mut self, channel: ChannelId, attempt: u32) -> Vec<Effect> {
+        if self.is_connected() {
+            self.push_join(channel, attempt)
+        } else {
+            self.wait_for_socket(channel, attempt)
+        }
+    }
+
+    /// Sends the `phx_join` of attempt `attempt`, and starts its timeout.
+    fn push_join(&mut self, channel: ChannelId, attempt: u32) -> Vec<Effect> {
+        let ref_ = self.make_ref();
+        let Some(record) = self.channels.get_mut(&channel) else {
+            return Vec::new();
+        };
+        record.timed_out_join_ref = None;
+        let topic = record.wire_topic.clone();
+        let mut effects = self.set_phase(
+            channel,
+            Phase::Joining {
+                ref_: ref_.clone(),
+                attempt,
+            },
+        );
+        effects.push(Effect::Send(Message {
+            join_ref: Some(ref_.clone()),
+            ref_: Some(ref_.clone()),
+            topic,
+            event: "phx_join".to_owned(),
+            payload: join_payload(&self.options.version),
+        }));
+        effects.push(Effect::Schedule(
+            TimerId::JoinTimeout { channel, ref_ },
+            self.options.timeout,
+        ));
+        effects
+    }
+
+    /// Parks join attempt `attempt` until the socket opens, and connects
+    /// when no attempt is in flight.
+    fn wait_for_socket(&mut self, channel: ChannelId, attempt: u32) -> Vec<Effect> {
+        // The join on the new socket replaces the join that timed out.
+        if let Some(record) = self.channels.get_mut(&channel) {
+            record.timed_out_join_ref = None;
+        }
+        let mut effects = self.set_phase(channel, Phase::WaitingForSocket { attempt });
+        if let Connection::Disconnected(_) | Connection::Reconnecting { .. } = self.connection {
+            effects.extend(self.transition_connection(Event::Connect { waiter: None }));
+        }
+        effects
+    }
+
+    /// Moves on the channels that wait for the socket once a connect attempt
+    /// ended. They join on an open socket. When the client gives up, an error
+    /// a retry cannot fix fails them, and any other makes them wait and try
+    /// again.
+    pub(super) fn connect_attempt_ended(&mut self) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        let waiting: Vec<_> = self
+            .channels
+            .iter()
+            .filter_map(|(channel, record)| match record.phase {
+                Phase::WaitingForSocket { attempt } => Some((*channel, attempt)),
+                _ => None,
+            })
+            .collect();
+        for (channel, attempt) in waiting {
+            match &self.connection {
+                Connection::Connected(_) => effects.extend(self.send_join(channel, attempt)),
+                Connection::Disconnected(Some(error)) if !error.is_retryable() => {
+                    let error = error.clone();
+                    effects.extend(self.fail_subscribe(channel, error));
+                }
+                Connection::Disconnected(Some(_)) => effects.extend(self.wait_to_rejoin(
+                    channel,
+                    attempt,
+                    rejoin_delay(attempt),
+                    RealtimeError::not_connected(),
+                )),
+                Connection::Disconnected(None)
+                | Connection::Connecting { .. }
+                | Connection::Reconnecting { .. } => {}
+            }
+        }
+        effects
+    }
+
+    /// Applies a reply to the join in flight, or a late `ok` to the join
+    /// that timed out, on the channel of that join. Any other reply is left
+    /// alone.
+    pub(super) fn receive_join_reply(&mut self, message: &Message) -> Vec<Effect> {
+        let join_ref = message.join_ref.as_deref().or(message.ref_.as_deref());
+        let (Some(channel), Some(ref_)) = (
+            self.routed_channel(&message.topic, join_ref),
+            message.ref_.as_deref(),
+        ) else {
+            return Vec::new();
+        };
+        let Some(record) = self.channels.get(&channel) else {
+            return Vec::new();
+        };
+        let status = inbound::reply_status(message);
+        match &record.phase {
+            Phase::Joining {
+                ref_: joining,
+                attempt,
+            } if joining == ref_ => {
+                let attempt = *attempt;
+                self.receive_reply(message, ref_, attempt, channel)
+            }
+            Phase::WaitingToRetry { .. }
+                if record.timed_out_join_ref.as_deref() == Some(ref_) && status == Some("ok") =>
+            {
+                let mut effects = self.confirm_join(channel, ref_);
+                effects.push(Effect::Cancel(TimerId::Rejoin { channel }));
+                effects
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Applies the reply `message` to the join `ref_` in flight: `ok`
+    /// confirms it, and `error` fails the attempt with the server's reason.
+    fn receive_reply(
+        &mut self,
+        message: &Message,
+        ref_: &str,
+        attempt: u32,
+        channel: ChannelId,
+    ) -> Vec<Effect> {
+        let mut effects = match inbound::reply_status(message) {
+            Some("ok") => self.confirm_join(channel, ref_),
+            Some("error") => {
+                let reason = inbound::reply_reason(message, "the server rejected the join");
+                self.join_attempt_failed(channel, attempt, RealtimeError::join_error(&reason))
+            }
+            _ => return Vec::new(),
+        };
+        effects.push(Effect::Cancel(TimerId::JoinTimeout {
+            channel,
+            ref_: ref_.to_owned(),
+        }));
+        effects
+    }
+
+    /// Fails join attempt `attempt` of `channel` when its `ref_` had no reply
+    /// in time, and waits to rejoin.
+    pub(super) fn join_timed_out(&mut self, channel: ChannelId, ref_: &str) -> Vec<Effect> {
+        let Some(record) = self.channels.get_mut(&channel) else {
+            return Vec::new();
+        };
+        let Phase::Joining {
+            ref_: joining,
+            attempt,
+        } = &record.phase
+        else {
+            return Vec::new();
+        };
+        if joining != ref_ {
+            return Vec::new();
+        }
+        let attempt = *attempt;
+        record.timed_out_join_ref = Some(ref_.to_owned());
+        self.wait_to_rejoin(
+            channel,
+            attempt,
+            rejoin_delay(attempt),
+            RealtimeError::join_timeout(),
+        )
+    }
+
+    /// Starts the next join attempt of `channel` once its wait is over.
+    pub(super) fn rejoin_timer_fired(&mut self, channel: ChannelId) -> Vec<Effect> {
+        let Some(Phase::WaitingToRetry { attempt, .. }) =
+            self.channels.get(&channel).map(|record| &record.phase)
+        else {
+            return Vec::new();
+        };
+        let attempt = *attempt;
+        self.send_join(channel, attempt + 1)
+    }
+
+    /// Confirms the join `ref_` of `channel`: its callers resume, and it is
+    /// subscribed.
+    fn confirm_join(&mut self, channel: ChannelId, ref_: &str) -> Vec<Effect> {
+        let Some(record) = self.channels.get_mut(&channel) else {
+            return Vec::new();
+        };
+        record.timed_out_join_ref = None;
+        let mut effects: Vec<_> = record
+            .subscribe_waiters
+            .drain(..)
+            .map(|waiter| Effect::Resume(waiter, Outcome::Success))
+            .collect();
+        effects.extend(self.set_phase(
+            channel,
+            Phase::Subscribed {
+                join_ref: ref_.to_owned(),
+            },
+        ));
+        effects
+    }
+
+    /// Decides what follows a join attempt that failed with `error`: wait and
+    /// rejoin, or fail the subscribe. An expired token fails it until the
+    /// client can refresh one.
+    pub(super) fn join_attempt_failed(
+        &mut self,
+        channel: ChannelId,
+        attempt: u32,
+        error: RealtimeError,
+    ) -> Vec<Effect> {
+        match error.join_recovery() {
+            JoinRecovery::Fail | JoinRecovery::RefreshToken => self.fail_subscribe(channel, error),
+            JoinRecovery::BackOff => {
+                self.wait_to_rejoin(channel, attempt, RATE_LIMIT_BACKOFF, error)
+            }
+            JoinRecovery::Retry => {
+                self.wait_to_rejoin(channel, attempt, rejoin_delay(attempt), error)
+            }
+        }
+    }
+
+    /// Waits `delay` before the join attempt after `attempt`.
+    fn wait_to_rejoin(
+        &mut self,
+        channel: ChannelId,
+        attempt: u32,
+        delay: Duration,
+        last_error: RealtimeError,
+    ) -> Vec<Effect> {
+        let mut effects = self.set_phase(
+            channel,
+            Phase::WaitingToRetry {
+                attempt,
+                retry_in: delay,
+                last_error,
+            },
+        );
+        effects.push(Effect::Schedule(TimerId::Rejoin { channel }, delay));
+        effects
+    }
+
+    /// Ends the subscribe of `channel` for good: every caller waiting for it
+    /// fails with `error`.
+    pub(super) fn fail_subscribe(
+        &mut self,
+        channel: ChannelId,
+        error: RealtimeError,
+    ) -> Vec<Effect> {
+        let Some(record) = self.channels.get_mut(&channel) else {
+            return Vec::new();
+        };
+        record.timed_out_join_ref = None;
+        let mut effects: Vec<_> = record
+            .subscribe_waiters
+            .drain(..)
+            .map(|waiter| Effect::Resume(waiter, Outcome::Failure(error.clone())))
+            .collect();
+        effects.extend(self.set_phase(channel, Phase::Failed(error)));
+        effects
+    }
+
+    /// Moves `channel` to `phase`, and publishes its status when the status
+    /// changed.
+    pub(super) fn set_phase(&mut self, channel: ChannelId, phase: Phase) -> Vec<Effect> {
+        let Some(record) = self.channels.get_mut(&channel) else {
+            return Vec::new();
+        };
+        let previous = std::mem::replace(&mut record.phase, phase);
+        let status = record.phase.status();
+        if status == previous.status() {
+            return Vec::new();
+        }
+        vec![Effect::PublishChannelStatus(channel, status)]
+    }
+}

@@ -31,18 +31,105 @@ pub enum ErrorKind {
     /// interrupted the call. supabase-swift throws `CancellationError` there.
     Cancelled,
     /// The server did not answer in time, such as a heartbeat with no reply
-    /// by the next one.
+    /// by the next one, or a join with no reply within the timeout.
     Timeout,
+    /// The client is not connected, or a disconnect stopped a channel that
+    /// was subscribing.
+    NotConnected,
+    /// The server closed the channel (`phx_close`) while it was subscribing.
+    ChannelClosedByServer,
+    /// The server reported an error on the channel (`phx_error`).
+    ChannelError,
+}
+
+/// The server codes that a join reason starts with, after which a retry
+/// cannot help, as supabase-swift's `Code.fatal`.
+const FATAL_CODES: [&str; 12] = [
+    "TopicNameRequired",
+    "MalformedJWT",
+    "JwtSignatureError",
+    "JwtSignerError",
+    "InvalidJWTToken",
+    "Unauthorized",
+    "PrivateOnly",
+    "TenantNotFound",
+    "RealtimeDisabledForTenant",
+    "RealtimeDisabledForConfiguration",
+    "UnableToReplayMessages",
+    "PostgresChangesSubscribeTimeout",
+];
+
+/// The server codes of a refused token or permission, as supabase-swift's
+/// `Code.authentication`.
+const AUTHENTICATION_CODES: [&str; 5] = [
+    "Unauthorized",
+    "InvalidJWTToken",
+    "MalformedJWT",
+    "JwtSignatureError",
+    "JwtSignerError",
+];
+
+/// The server codes of a rate limit, as supabase-swift's `Code.rateLimit`.
+const RATE_LIMIT_CODES: [&str; 4] = [
+    "ChannelRateLimitReached",
+    "ConnectionRateLimitReached",
+    "ClientJoinRateLimitReached",
+    "DatabaseConnectionRateLimitReached",
+];
+
+/// What follows a join that the server refused, as supabase-swift's
+/// `JoinRecovery`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum JoinRecovery {
+    /// A retry cannot help: the subscribe fails.
+    Fail,
+    /// The token expired: a join with a fresh one can work.
+    RefreshToken,
+    /// A rate limit: the next join waits longer.
+    BackOff,
+    /// The next join waits as after a timeout.
+    Retry,
+}
+
+impl JoinRecovery {
+    /// The recovery that the server `code` and `reason` of a refused join
+    /// call for.
+    fn of(code: Option<&str>, reason: &str) -> Self {
+        match code {
+            Some("InvalidJWTToken") if reason.contains("expired") => JoinRecovery::RefreshToken,
+            Some(code) if FATAL_CODES.contains(&code) => JoinRecovery::Fail,
+            Some(code) if RATE_LIMIT_CODES.contains(&code) => JoinRecovery::BackOff,
+            Some(_) => JoinRecovery::Retry,
+            None if reason.contains("Token has expired") => JoinRecovery::RefreshToken,
+            None if reason.contains("Too many") && reason.contains("per second")
+                || reason.contains("rate limit") =>
+            {
+                JoinRecovery::BackOff
+            }
+            None if reason.contains("You no longer have permission") => JoinRecovery::Fail,
+            None => JoinRecovery::Retry,
+        }
+    }
+}
+
+/// The code a server reason starts with, as in `"Unauthorized: You do not
+/// have permissions"`: the text before the first `": "`, when it has no
+/// whitespace.
+fn parse_code(reason: &str) -> Option<&str> {
+    let (prefix, _) = reason.split_once(": ")?;
+    (!prefix.is_empty() && !prefix.contains(char::is_whitespace)).then_some(prefix)
 }
 
 /// An error from the Realtime client.
 ///
 /// `Display` shows the message. Two errors are equal when their kind,
-/// message and close code are, whatever their source.
+/// message, code and close code are, whatever their source.
 #[derive(Clone, Debug)]
 pub struct RealtimeError {
     kind: ErrorKind,
     message: String,
+    /// The code the server's reason starts with, if any.
+    code: Option<String>,
     close_code: Option<u16>,
     /// Whether the client tries again, when this error decides it rather
     /// than its kind.
@@ -58,6 +145,7 @@ impl RealtimeError {
         RealtimeError {
             kind,
             message: message.into(),
+            code: None,
             close_code: None,
             retry_override: None,
             source: None,
@@ -113,6 +201,89 @@ impl RealtimeError {
         RealtimeError::new(ErrorKind::Timeout, "heartbeat timeout")
     }
 
+    /// The error of a join that the server refused with `reason`, as
+    /// supabase-swift's `joinError`. A reason that starts with a code sets
+    /// [`RealtimeError::code`]; the code, or else the wording, sets the kind
+    /// and whether a retry can help.
+    pub(crate) fn join_error(reason: &str) -> Self {
+        let code = parse_code(reason);
+        let recovery = JoinRecovery::of(code, reason);
+        let kind = match (code, recovery) {
+            (Some(code), _) if AUTHENTICATION_CODES.contains(&code) => ErrorKind::Unauthorized,
+            (Some(code), _) if RATE_LIMIT_CODES.contains(&code) => ErrorKind::RateLimited,
+            // Without a code, the wording is all there is.
+            (None, JoinRecovery::RefreshToken | JoinRecovery::Fail) => ErrorKind::Unauthorized,
+            (None, JoinRecovery::BackOff) => ErrorKind::RateLimited,
+            _ => ErrorKind::Server,
+        };
+        RealtimeError {
+            code: code.map(str::to_owned),
+            retry_override: Some(recovery != JoinRecovery::Fail),
+            ..RealtimeError::new(kind, reason)
+        }
+    }
+
+    /// What follows when the server refused a join with this error. An error
+    /// that cannot be retried fails the subscribe.
+    pub(crate) fn join_recovery(&self) -> JoinRecovery {
+        if !self.is_retryable() {
+            return JoinRecovery::Fail;
+        }
+        JoinRecovery::of(self.code.as_deref(), &self.message)
+    }
+
+    /// The error of a join with no reply within the timeout.
+    pub(crate) fn join_timeout() -> Self {
+        RealtimeError::new(
+            ErrorKind::Timeout,
+            "the server did not confirm the join within the timeout",
+        )
+    }
+
+    /// The error of a join that waited for a socket that did not open.
+    pub(crate) fn not_connected() -> Self {
+        RealtimeError::new(
+            ErrorKind::NotConnected,
+            "the realtime client is not connected",
+        )
+    }
+
+    /// The error of a subscribe that a disconnect stopped.
+    pub(crate) fn disconnected_while_subscribing() -> Self {
+        RealtimeError {
+            retry_override: Some(false),
+            ..RealtimeError::new(
+                ErrorKind::NotConnected,
+                "the realtime client was disconnected while the channel was subscribing",
+            )
+        }
+    }
+
+    /// The error of a subscribe whose client is gone.
+    pub(crate) fn client_released() -> Self {
+        RealtimeError {
+            retry_override: Some(false),
+            ..RealtimeError::new(ErrorKind::NotConnected, "the realtime client was released")
+        }
+    }
+
+    /// The error of a join that the server closed (`phx_close`).
+    pub(crate) fn channel_closed_by_server() -> Self {
+        RealtimeError::new(
+            ErrorKind::ChannelClosedByServer,
+            "the server closed the channel",
+        )
+    }
+
+    /// The error of a join on which the server reported an error
+    /// (`phx_error`).
+    pub(crate) fn channel_error() -> Self {
+        RealtimeError::new(
+            ErrorKind::ChannelError,
+            "the server reported an error on the channel",
+        )
+    }
+
     /// The error of a call that a disconnect interrupted.
     pub(crate) fn cancelled() -> Self {
         RealtimeError::new(
@@ -129,6 +300,13 @@ impl RealtimeError {
     /// The message, as `Display` shows it.
     pub fn message(&self) -> &str {
         &self.message
+    }
+
+    /// The code the server's reason starts with, such as `"Unauthorized"` for
+    /// `"Unauthorized: You do not have permissions to read from this
+    /// Channel topic"`.
+    pub fn code(&self) -> Option<&str> {
+        self.code.as_deref()
     }
 
     /// The close status of a socket that closed, when the server sent one.
@@ -168,6 +346,7 @@ impl PartialEq for RealtimeError {
     fn eq(&self, other: &Self) -> bool {
         self.kind == other.kind
             && self.message == other.message
+            && self.code == other.code
             && self.close_code == other.close_code
     }
 }
@@ -198,6 +377,76 @@ mod tests {
                 ErrorKind::Server,
                 ErrorKind::RateLimited,
                 ErrorKind::Server,
+            ]
+        );
+    }
+
+    #[test]
+    fn reads_the_code_a_join_reason_starts_with() {
+        let codes: Vec<_> = [
+            "Unauthorized: You do not have permissions to read from this Channel topic",
+            "the server rejected the join",
+            "two words: no code",
+            ": empty",
+        ]
+        .into_iter()
+        .map(|reason| RealtimeError::join_error(reason).code().map(str::to_owned))
+        .collect();
+        assert_eq!(codes, [Some("Unauthorized".to_owned()), None, None, None]);
+    }
+
+    #[test]
+    fn sets_the_kind_of_a_join_error_from_its_code_or_its_wording() {
+        let kinds: Vec<_> = [
+            "Unauthorized: no access",
+            "ChannelRateLimitReached: too many channels",
+            "Too many joins per second",
+            "Token has expired 5 seconds ago",
+            "TenantNotFound: no tenant",
+            "You no longer have permission to this channel",
+            "something else",
+        ]
+        .into_iter()
+        .map(|reason| RealtimeError::join_error(reason).kind())
+        .collect();
+        assert_eq!(
+            kinds,
+            [
+                ErrorKind::Unauthorized,
+                ErrorKind::RateLimited,
+                ErrorKind::RateLimited,
+                ErrorKind::Unauthorized,
+                ErrorKind::Server,
+                ErrorKind::Unauthorized,
+                ErrorKind::Server,
+            ]
+        );
+    }
+
+    #[test]
+    fn picks_the_recovery_of_a_join_error() {
+        let recoveries: Vec<_> = [
+            "InvalidJWTToken: Token has expired 5 seconds ago",
+            "PrivateOnly: this channel is private",
+            "ClientJoinRateLimitReached: slow down",
+            "RealtimeRestarting: try again",
+            "You no longer have permission to this channel",
+            "over the rate limit",
+            "something else",
+        ]
+        .into_iter()
+        .map(|reason| RealtimeError::join_error(reason).join_recovery())
+        .collect();
+        assert_eq!(
+            recoveries,
+            [
+                JoinRecovery::RefreshToken,
+                JoinRecovery::Fail,
+                JoinRecovery::BackOff,
+                JoinRecovery::Retry,
+                JoinRecovery::Fail,
+                JoinRecovery::BackOff,
+                JoinRecovery::Retry,
             ]
         );
     }

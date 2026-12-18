@@ -1,4 +1,4 @@
-//! Connect, disconnect, status and heartbeats, through the public API, against a real
+//! Connect, disconnect, status, heartbeats and subscribe, through the public API, against a real
 //! Realtime server: the local stack of `supabase start`, as supabase-swift's
 //! `RealtimeIntegrationTests`.
 //!
@@ -18,7 +18,8 @@ use std::time::Duration;
 
 use common::WAIT;
 use supabase_realtime::{
-    ErrorKind, HeartbeatEvent, RealtimeClient, RealtimeClientStatus, StatusChanges,
+    ErrorKind, HeartbeatEvent, RealtimeChannelStatus, RealtimeClient, RealtimeClientStatus,
+    StatusChanges,
 };
 use tokio::time::timeout;
 
@@ -138,6 +139,37 @@ async fn gets_a_heartbeat_acknowledged_by_the_server() {
     assert!(
         matches!(seen[1], HeartbeatEvent::Acknowledged { .. }),
         "{seen:?}"
+    );
+    client.disconnect().await;
+}
+
+#[tokio::test]
+#[ignore = "needs supabase start"]
+async fn subscribes_to_a_public_channel() {
+    let client = client(ANON_KEY);
+    let channel = client.channel("room:lobby");
+    timeout(WAIT, channel.subscribe()).await.unwrap().unwrap();
+    assert_eq!(channel.status(), RealtimeChannelStatus::Subscribed);
+    client.disconnect().await;
+}
+
+#[tokio::test]
+#[ignore = "needs supabase start"]
+async fn subscribes_two_channels_on_one_socket() {
+    let client = client(ANON_KEY);
+    let (first, second) = (client.channel("room:one"), client.channel("room:two"));
+    let (first_joined, second_joined) = tokio::join!(
+        timeout(WAIT, first.subscribe()),
+        timeout(WAIT, second.subscribe())
+    );
+    first_joined.unwrap().unwrap();
+    second_joined.unwrap().unwrap();
+    assert_eq!(
+        (first.status(), second.status()),
+        (
+            RealtimeChannelStatus::Subscribed,
+            RealtimeChannelStatus::Subscribed
+        )
     );
     client.disconnect().await;
 }

@@ -8,9 +8,9 @@ mod common;
 
 use std::time::Duration;
 
-use common::{HangingTransport, Server, ServerSocket, WAIT, read_close};
-use futures_util::{SinkExt, StreamExt};
-use serde_json::{Value, json};
+use common::{HangingTransport, Server, WAIT, read_close, read_text};
+use futures_util::SinkExt;
+use serde_json::json;
 use supabase_realtime::{ErrorKind, HeartbeatEvent, RealtimeClient, RealtimeClientStatus};
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::{
@@ -296,17 +296,6 @@ fn client_with_heartbeat(server: &Server, interval: Duration) -> RealtimeClient 
         .heartbeat_interval(interval)
         .build()
         .unwrap()
-}
-
-/// The next text frame the server reads on `socket`, as JSON.
-async fn read_text(socket: &mut ServerSocket) -> Value {
-    loop {
-        match timeout(WAIT, socket.next()).await.expect("a frame") {
-            Some(Ok(Message::Text(text))) => return serde_json::from_str(&text).unwrap(),
-            Some(Ok(_)) => {}
-            other => panic!("the socket ended: {other:?}"),
-        }
-    }
 }
 
 #[tokio::test]

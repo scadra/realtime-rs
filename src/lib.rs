@@ -4,7 +4,8 @@
 //! over a WebSocket, on native targets and on `wasm32-unknown-unknown`.
 //!
 //! This crate is at an early stage: it connects, keeps the connection alive
-//! with heartbeats, reconnects, and reports the connection status. On wasm32
+//! with heartbeats, reconnects, reports the connection status, and
+//! subscribes channels. On wasm32
 //! it opens its sockets through the WebSocket of its JavaScript host: a
 //! browser, a web worker, Deno, or Node 22 and later. The roadmap to 0.1.0 lists the work in order.
 //!
@@ -22,6 +23,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod channel;
 mod client;
 mod endpoint;
 mod error;
@@ -32,11 +34,12 @@ mod shell;
 mod status;
 mod transport;
 
+pub use channel::{ChannelStatusChanges, RealtimeChannel};
 pub use client::{Heartbeats, RealtimeClient, RealtimeClientBuilder, StatusChanges};
 pub use error::{ErrorKind, RealtimeError, Result};
 pub use futures_core;
 pub use heartbeat::HeartbeatEvent;
-pub use status::RealtimeClientStatus;
+pub use status::{RealtimeChannelStatus, RealtimeClientStatus};
 // tokio-tungstenite opens sockets over TCP, which wasm32 does not have.
 #[cfg(not(target_arch = "wasm32"))]
 pub use transport::TungsteniteTransport;

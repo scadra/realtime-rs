@@ -5,9 +5,9 @@
 use std::future::Future;
 
 use supabase_realtime::{
-    ErrorKind, HeartbeatEvent, Heartbeats, RealtimeClient, RealtimeClientBuilder,
-    RealtimeClientStatus, RealtimeError, StatusChanges, WebSocketConnection, WebSocketEvent,
-    WebSocketFrame,
+    ChannelStatusChanges, ErrorKind, HeartbeatEvent, Heartbeats, RealtimeChannel,
+    RealtimeChannelStatus, RealtimeClient, RealtimeClientBuilder, RealtimeClientStatus,
+    RealtimeError, StatusChanges, WebSocketConnection, WebSocketEvent, WebSocketFrame,
 };
 // On wasm32 the tests run in Node and in Chrome under wasm-bindgen-test.
 #[cfg(target_arch = "wasm32")]
@@ -30,9 +30,12 @@ where
 
 #[test]
 fn the_public_types_are_send_and_sync() {
+    send_sync::<ChannelStatusChanges>();
     send_sync::<ErrorKind>();
     send_sync::<HeartbeatEvent>();
     send_sync::<Heartbeats>();
+    send_sync::<RealtimeChannel>();
+    send_sync::<RealtimeChannelStatus>();
     send_sync::<RealtimeClient>();
     send_sync::<RealtimeClientBuilder>();
     send_sync::<RealtimeClientStatus>();
@@ -59,4 +62,6 @@ fn the_futures_are_send() {
     send_future(|client: RealtimeClient| async move { client.disconnect().await });
     send_future(|client: RealtimeClient| async move { client.disconnect_with(4000, "done").await });
     send_future(|mut changes: StatusChanges| async move { changes.next().await });
+    send_future(|channel: RealtimeChannel| async move { channel.subscribe().await });
+    send_future(|mut changes: ChannelStatusChanges| async move { changes.next().await });
 }

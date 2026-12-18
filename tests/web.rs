@@ -1,4 +1,4 @@
-//! Connect, disconnect and heartbeats through the public API on wasm32, over
+//! Connect, disconnect, heartbeats and subscribe through the public API on wasm32, over
 //! the default transport, against the local stack of `supabase start`. They
 //! run in Node and in a headless browser.
 //!
@@ -18,7 +18,8 @@ use std::{future::Future, pin::pin, time::Duration};
 use futures_util::future::{Either, select};
 use gloo_timers::future::TimeoutFuture;
 use supabase_realtime::{
-    ErrorKind, HeartbeatEvent, RealtimeClient, RealtimeClientStatus, StatusChanges,
+    ErrorKind, HeartbeatEvent, RealtimeChannelStatus, RealtimeClient, RealtimeClientStatus,
+    StatusChanges,
 };
 use wasm_bindgen_test::wasm_bindgen_test as test;
 
@@ -108,4 +109,36 @@ async fn fails_a_connect_with_an_unknown_key_as_a_lost_connection() {
         (error.kind(), error.message()),
         (ErrorKind::Transport, "websocket connection failed")
     );
+}
+
+#[test]
+#[ignore = "needs supabase start"]
+async fn subscribes_to_a_public_channel() {
+    let client = client(ANON_KEY);
+    let channel = client.channel("room:lobby");
+    within_wait(channel.subscribe()).await.unwrap();
+    assert_eq!(channel.status(), RealtimeChannelStatus::Subscribed);
+    within_wait(client.disconnect()).await;
+}
+
+#[test]
+#[ignore = "needs supabase start"]
+async fn subscribes_two_channels_on_one_socket() {
+    let client = client(ANON_KEY);
+    let (first, second) = (client.channel("room:one"), client.channel("room:two"));
+    let (first_joined, second_joined) = futures_util::future::join(
+        within_wait(first.subscribe()),
+        within_wait(second.subscribe()),
+    )
+    .await;
+    first_joined.unwrap();
+    second_joined.unwrap();
+    assert_eq!(
+        (first.status(), second.status()),
+        (
+            RealtimeChannelStatus::Subscribed,
+            RealtimeChannelStatus::Subscribed
+        )
+    );
+    within_wait(client.disconnect()).await;
 }

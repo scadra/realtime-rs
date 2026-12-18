@@ -49,3 +49,53 @@ impl RealtimeClientStatus {
         }
     }
 }
+
+/// The state of a [`RealtimeChannel`](crate::RealtimeChannel).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RealtimeChannelStatus {
+    /// The channel has not joined its topic.
+    Unsubscribed,
+    /// The channel sent `phx_join`, or waits for the socket to send it, and
+    /// waits for the server to confirm it. Attempt 1 is the first join of a
+    /// [`RealtimeChannel::subscribe`](crate::RealtimeChannel::subscribe)
+    /// call; later attempts are rejoins.
+    Subscribing {
+        /// The number of the attempt, from 1.
+        attempt: u32,
+    },
+    /// The server confirmed the join.
+    Subscribed,
+    /// Join attempt `attempt` failed with `last_error`. The channel joins
+    /// again after `retry_in`.
+    Resubscribing {
+        /// The number of the attempt that failed.
+        attempt: u32,
+        /// The wait before the next attempt.
+        retry_in: Duration,
+        /// Why the attempt failed.
+        last_error: RealtimeError,
+    },
+    /// [`RealtimeChannel::subscribe`](crate::RealtimeChannel::subscribe)
+    /// stopped because a retry cannot help. A new call starts over.
+    Failed(RealtimeError),
+}
+
+impl RealtimeChannelStatus {
+    /// Whether the server confirmed the join.
+    pub fn is_subscribed(&self) -> bool {
+        matches!(self, RealtimeChannelStatus::Subscribed)
+    }
+
+    /// The error behind [`RealtimeChannelStatus::Resubscribing`] or
+    /// [`RealtimeChannelStatus::Failed`], if any.
+    pub fn error(&self) -> Option<&RealtimeError> {
+        match self {
+            RealtimeChannelStatus::Resubscribing { last_error, .. } => Some(last_error),
+            RealtimeChannelStatus::Failed(error) => Some(error),
+            RealtimeChannelStatus::Unsubscribed
+            | RealtimeChannelStatus::Subscribing { .. }
+            | RealtimeChannelStatus::Subscribed => None,
+        }
+    }
+}

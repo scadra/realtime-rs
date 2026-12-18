@@ -15,11 +15,19 @@ use futures_core::Stream;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{
-    ErrorKind, HeartbeatEvent, RealtimeClientStatus, RealtimeError, Result, WebSocketTransport,
-    endpoint,
-    machine::{Options, Outcome, WaiterId},
+    ErrorKind, HeartbeatEvent, RealtimeChannel, RealtimeChannelStatus, RealtimeClientStatus,
+    RealtimeError, Result, WebSocketTransport, endpoint,
+    machine::{ChannelId, Options, Outcome, WaiterId},
     shell::{self, Input, Shell},
 };
+
+/// How long a join waits for its reply, as supabase-swift's default
+/// `requestTimeout`.
+const JOIN_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The client name and version that a join sends, as supabase-swift's
+/// `X-Client-Info`.
+const CLIENT_INFO: &str = concat!("realtime-rs/", env!("CARGO_PKG_VERSION"));
 
 /// A client of Supabase Realtime: one WebSocket connection.
 ///
@@ -45,13 +53,23 @@ pub struct RealtimeClient {
 }
 
 /// What every handle of a client shares.
-struct Inner {
+pub(crate) struct Inner {
     /// The shell's inbox.
-    inbox: mpsc::UnboundedSender<Input>,
+    pub(crate) inbox: mpsc::UnboundedSender<Input>,
     /// The last status the shell published.
     status: Arc<Mutex<RealtimeClientStatus>>,
     /// The last waiter id issued.
     last_waiter: AtomicU64,
+    /// The channels created, in creation order, and the last channel id
+    /// issued.
+    channels: Mutex<(Vec<RealtimeChannel>, u64)>,
+}
+
+impl Inner {
+    /// A new waiter id.
+    pub(crate) fn next_waiter(&self) -> WaiterId {
+        WaiterId(self.last_waiter.fetch_add(1, Ordering::Relaxed) + 1)
+    }
 }
 
 impl Drop for Inner {
@@ -145,7 +163,7 @@ impl RealtimeClient {
     /// [`ErrorKind::Cancelled`] when [`RealtimeClient::disconnect`]
     /// interrupts the attempt.
     pub async fn connect(&self) -> Result<()> {
-        let waiter = WaiterId(self.inner.last_waiter.fetch_add(1, Ordering::Relaxed) + 1);
+        let waiter = self.inner.next_waiter();
         let (reply, outcome) = oneshot::channel();
         let _ = self.inner.inbox.send(Input::Connect { waiter, reply });
         let mut guard = WaitGuard {
@@ -159,6 +177,32 @@ impl RealtimeClient {
             Ok(Outcome::Failure(error)) => Err(error),
             Ok(Outcome::Cancelled) | Err(_) => Err(RealtimeError::cancelled()),
         }
+    }
+
+    /// The channel of `topic`, such as `"room:lobby"`: the one this client
+    /// created for it before, or a new one that has not joined. It does not
+    /// subscribe: call [`RealtimeChannel::subscribe`].
+    pub fn channel(&self, topic: impl Into<String>) -> RealtimeChannel {
+        let topic = topic.into();
+        let mut channels = self
+            .inner
+            .channels
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let (created, last_id) = &mut *channels;
+        if let Some(channel) = created.iter().find(|channel| channel.topic() == topic) {
+            return channel.clone();
+        }
+        *last_id += 1;
+        let id = ChannelId(*last_id);
+        let status = Arc::new(Mutex::new(RealtimeChannelStatus::Unsubscribed));
+        let _ = self.inner.inbox.send(Input::ChannelCreated {
+            channel: id,
+            status: Arc::clone(&status),
+        });
+        let channel = RealtimeChannel::new(id, topic, status, Arc::downgrade(&self.inner));
+        created.push(channel.clone());
+        channel
     }
 
     /// Closes the WebSocket connection with a normal closure, and returns
@@ -193,12 +237,12 @@ impl fmt::Debug for RealtimeClient {
     }
 }
 
-/// Tells the shell that a `connect` caller stopped waiting, when its future
-/// is dropped before the outcome.
-struct WaitGuard<'a> {
-    inbox: &'a mpsc::UnboundedSender<Input>,
+/// Tells the shell that a caller stopped waiting, when its future is dropped
+/// before the outcome.
+pub(crate) struct WaitGuard<'a> {
+    pub(crate) inbox: &'a mpsc::UnboundedSender<Input>,
     /// The waiter, until its outcome arrives.
-    waiter: Option<WaiterId>,
+    pub(crate) waiter: Option<WaiterId>,
 }
 
 impl Drop for WaitGuard<'_> {
@@ -275,6 +319,8 @@ impl RealtimeClientBuilder {
         let (inbox, inputs) = mpsc::unbounded_channel();
         let options = Options {
             heartbeat_interval: self.heartbeat_interval,
+            timeout: JOIN_TIMEOUT,
+            version: CLIENT_INFO.to_owned(),
         };
         let shell = Shell::new(inbox.clone(), transport, url, options, Arc::clone(&status));
         shell::spawn(shell.run(inputs));
@@ -283,6 +329,7 @@ impl RealtimeClientBuilder {
                 inbox,
                 status,
                 last_waiter: AtomicU64::new(0),
+                channels: Mutex::new((Vec::new(), 0)),
             }),
         })
     }

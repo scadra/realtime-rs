@@ -34,11 +34,14 @@ pub(super) fn retry_delay(attempt: u32, jitter: f64) -> Duration {
 impl Machine {
     /// Starts an attempt, or joins the one in flight. A connected client
     /// resumes the caller at once.
-    pub(super) fn connect(&mut self, waiter: WaiterId) -> Vec<Effect> {
+    pub(super) fn connect(&mut self, waiter: Option<WaiterId>) -> Vec<Effect> {
         if let Connection::Connected(_) = self.connection {
-            return vec![Effect::Resume(waiter, Outcome::Success)];
+            return waiter
+                .map(|waiter| Effect::Resume(waiter, Outcome::Success))
+                .into_iter()
+                .collect();
         }
-        self.connect_waiters.push(waiter);
+        self.connect_waiters.extend(waiter);
         self.transition_connection(Event::Connect { waiter })
     }
 
@@ -192,7 +195,7 @@ impl Machine {
         if self.pending_heartbeat.is_some() {
             let mut effects = vec![Effect::PublishHeartbeat(HeartbeatEvent::TimedOut)];
             effects.extend(
-                self.transition_connection(Event::SocketFailed(RealtimeError::heartbeat_timeout())),
+                self.socket_went_away(Event::SocketFailed(RealtimeError::heartbeat_timeout())),
             );
             return effects;
         }

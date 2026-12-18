@@ -6,6 +6,7 @@
 use std::time::Duration;
 
 use futures_util::StreamExt;
+use serde_json::Value;
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::oneshot,
@@ -13,7 +14,10 @@ use tokio::{
 };
 use tokio_tungstenite::{
     WebSocketStream, accept_hdr_async,
-    tungstenite::handshake::server::{ErrorResponse, Request, Response},
+    tungstenite::{
+        Message,
+        handshake::server::{ErrorResponse, Request, Response},
+    },
 };
 
 /// How long a test waits for something that is due at once.
@@ -133,5 +137,16 @@ impl supabase_realtime::WebSocketSink for HangingSink {
 
     fn close(&mut self, _code: u16, _reason: String) -> supabase_realtime::BoxFuture<'_, ()> {
         Box::pin(std::future::pending())
+    }
+}
+
+/// The next text frame the server reads on `socket`, as JSON.
+pub async fn read_text(socket: &mut ServerSocket) -> Value {
+    loop {
+        match timeout(WAIT, socket.next()).await.expect("a frame") {
+            Some(Ok(Message::Text(text))) => return serde_json::from_str(&text).unwrap(),
+            Some(Ok(_)) => {}
+            other => panic!("the socket ended: {other:?}"),
+        }
     }
 }

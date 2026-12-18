@@ -1,16 +1,51 @@
 //! The messages the server sends, as supabase-swift's
 //! `RealtimeCore+Inbound.swift`.
 
-use super::{Effect, Machine};
+use super::{ChannelId, Effect, Machine};
 use crate::protocol::Message;
 
 impl Machine {
-    /// Routes a message from the server. Only heartbeat replies, on the
-    /// `phoenix` topic, mean something until channels exist.
+    /// Routes a message from the server: heartbeat replies on the `phoenix`
+    /// topic, then the close, the error and the join reply of a channel.
+    /// Every other message is dropped until its issue.
     pub(super) fn receive(&mut self, message: Message) -> Vec<Effect> {
         if message.topic == "phoenix" {
             return self.receive_heartbeat_reply(&message);
         }
-        Vec::new()
+        match message.event.as_str() {
+            "phx_close" => self.receive_close(&message),
+            "phx_error" => self.receive_channel_error(&message),
+            "phx_reply" => self.receive_join_reply(&message),
+            _ => Vec::new(),
+        }
     }
+
+    /// The channel of the wire topic `topic` whose frames carry `join_ref`,
+    /// or the channel of the topic when the frame carries none.
+    pub(super) fn routed_channel(&self, topic: &str, join_ref: Option<&str>) -> Option<ChannelId> {
+        self.channels
+            .iter()
+            .find(|(_, record)| {
+                record.wire_topic == topic
+                    && join_ref.is_none_or(|join_ref| record.current_join_ref() == Some(join_ref))
+            })
+            .map(|(channel, _)| *channel)
+    }
+}
+
+/// The status of a reply, such as `"ok"` or `"error"`.
+pub(super) fn reply_status(message: &Message) -> Option<&str> {
+    message.payload.get("status")?.as_str()
+}
+
+/// The reason an error reply gives: its `response.reason`, or a `response`
+/// that is a string, or else `default`.
+pub(super) fn reply_reason(message: &Message, default: &str) -> String {
+    let response = message.payload.get("response");
+    response
+        .and_then(|response| response.get("reason"))
+        .and_then(|reason| reason.as_str())
+        .or_else(|| response.and_then(|response| response.as_str()))
+        .unwrap_or(default)
+        .to_owned()
 }
