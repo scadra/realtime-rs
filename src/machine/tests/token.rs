@@ -2,20 +2,19 @@
 //! `access_token` messages that send a new one to the joined channels.
 
 use super::*;
-use crate::machine::AccessToken;
 
 // On wasm32 the tests run in Node and in Chrome under wasm-bindgen-test.
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen_test::wasm_bindgen_test as test;
 
 /// The app sets `token`.
-fn set_auth(token: &str) -> Event {
-    Event::SetAuth(AccessToken::new(token))
+pub(super) fn set_auth(token: &str) -> Event {
+    Event::SetAuth(Some(AccessToken::new(token)))
 }
 
 /// The `access_token` message with `ref_` that sends `token` to the join
 /// `join_ref` of the channel under test.
-fn push_token(join_ref: &str, ref_: &str, token: &str) -> Effect {
+pub(super) fn push_token(join_ref: &str, ref_: &str, token: &str) -> Effect {
     let Value::Object(payload) = json!({"access_token": token}) else {
         unreachable!("the payload is an object");
     };
@@ -118,7 +117,10 @@ fn prints_no_token_in_debug() {
         event: "access_token".to_owned(),
         payload: serde_json::Map::from_iter([("access_token".to_owned(), json!("secret-token"))]),
     };
-    let printed = format!("{token:?} {message:?} {:?}", Event::SetAuth(token.clone()));
+    let printed = format!(
+        "{token:?} {message:?} {:?}",
+        Event::SetAuth(Some(token.clone()))
+    );
     assert!(!printed.contains("secret-token"), "{printed}");
 }
 

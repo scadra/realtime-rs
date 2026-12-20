@@ -4,8 +4,9 @@
 //! over a WebSocket, on native targets and on `wasm32-unknown-unknown`.
 //!
 //! This crate is at an early stage: it connects, keeps the connection alive
-//! with heartbeats, reconnects, reports the connection status, and
-//! subscribes, unsubscribes and removes channels. On wasm32
+//! with heartbeats, reconnects, reports the connection status, subscribes,
+//! unsubscribes and removes channels, and keeps their access token fresh.
+//! On wasm32
 //! it opens its sockets through the WebSocket of its JavaScript host: a
 //! browser, a web worker, Deno, or Node 22 and later. The roadmap to 0.1.0 lists the work in order.
 //!

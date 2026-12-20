@@ -6,7 +6,8 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::{
-    ChannelId, CoreTime, Effect, Event, Machine, Options, Outcome, SocketId, TimerId, WaiterId,
+    AccessToken, ChannelId, CoreTime, Effect, Event, Machine, Options, Outcome, SocketId, TimerId,
+    WaiterId,
 };
 use crate::{
     ErrorKind, RealtimeChannelStatus, RealtimeClientStatus, RealtimeError, protocol::Message,
@@ -19,6 +20,7 @@ mod reconnect;
 mod remove;
 mod subscribe;
 mod token;
+mod token_callback;
 mod unsubscribe;
 
 /// The heartbeat interval of the machine under test.
@@ -36,6 +38,18 @@ const IDLE_DISCONNECT: Duration = Duration::from_secs(50);
 
 /// The jitter the harness passes, unless a test sets another.
 const JITTER: f64 = 0.5;
+
+/// The wall-clock time of the harness at its start, since the Unix epoch.
+const START_DATE: Duration = Duration::from_secs(1_800_000_000);
+
+/// The shortest time between two calls of the access token callback.
+const TOKEN_REFRESH_INTERVAL: Duration = Duration::from_secs(10);
+
+/// How long before `exp` the callback is asked for a new token.
+const TOKEN_REFRESH_LEEWAY: Duration = Duration::from_secs(60);
+
+/// The API key of the machine under test.
+const API_KEY: &str = "api-key";
 
 /// A machine under test, and the time of its next event.
 struct Harness {
@@ -59,10 +73,15 @@ impl Harness {
                 timeout: JOIN_TIMEOUT,
                 version: VERSION.to_owned(),
                 disconnect_on_empty_channels_after: after,
+                has_access_token_callback: false,
+                access_token_refresh_interval: TOKEN_REFRESH_INTERVAL,
+                access_token_refresh_leeway: TOKEN_REFRESH_LEEWAY,
+                api_key: AccessToken::new(API_KEY),
             }),
             now: CoreTime {
                 elapsed: Duration::ZERO,
                 jitter: JITTER,
+                date: START_DATE,
             },
         };
         assert_eq!(harness.handle(Event::ChannelCreated(CHANNEL)), []);
@@ -78,6 +97,7 @@ impl Harness {
     /// Moves the time on by `by`.
     fn advance(&mut self, by: Duration) {
         self.now.elapsed += by;
+        self.now.date += by;
     }
 
     /// A machine connected on `socket`, with every effect of getting there

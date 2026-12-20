@@ -25,6 +25,8 @@ use crate::{
     HeartbeatEvent, RealtimeChannelStatus, RealtimeClientStatus, RealtimeError, protocol::Message,
 };
 
+use token::{TokenFetchResult, Tokens};
+
 /// One caller that waits in the shell until the machine ends its wait with
 /// [`Effect::Resume`]. The shell issues it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -70,6 +72,9 @@ pub(crate) struct CoreTime {
     pub(crate) elapsed: Duration,
     /// A random number from 0 to 1, for the jitter of the reconnect wait.
     pub(crate) jitter: f64,
+    /// The wall-clock time since the Unix epoch, which a token's `exp`
+    /// counts in.
+    pub(crate) date: Duration,
 }
 
 /// A timer the machine starts with [`Effect::Schedule`]. Scheduling an id
@@ -103,6 +108,9 @@ pub(crate) enum TimerId {
         /// The ref of the leave.
         ref_: String,
     },
+    /// The access token is about to expire: the callback is asked for a new
+    /// one.
+    TokenRefresh,
 }
 
 /// How a wait ends.
@@ -164,8 +172,22 @@ pub(crate) enum Event {
     },
     /// The client created `channel`.
     ChannelCreated(ChannelId),
-    /// `set_auth` was called with a token.
-    SetAuth(AccessToken),
+    /// `set_auth` was called. `None` asks the access token callback.
+    SetAuth(Option<AccessToken>),
+    /// The access token callback returned for fetch `generation`. `None`
+    /// means no signed-in user.
+    TokenFetched {
+        /// The token.
+        token: Option<AccessToken>,
+        /// The fetch.
+        generation: u64,
+    },
+    /// The access token callback failed or did not return in time for
+    /// fetch `generation`.
+    TokenFetchFailed {
+        /// The fetch.
+        generation: u64,
+    },
     /// `remove_channel` was called on a channel.
     RemoveChannel {
         /// The channel.
@@ -222,6 +244,12 @@ pub(crate) enum Effect {
     /// Ends the status streams of a channel that is gone, and spends its
     /// handles.
     FinishChannel(ChannelId),
+    /// Calls the access token callback, and reports its result as fetch
+    /// `generation`.
+    FetchAccessToken {
+        /// The fetch.
+        generation: u64,
+    },
 }
 
 /// The state of the connection.
@@ -285,6 +313,15 @@ pub(crate) struct Options {
     /// How long the socket stays open once no channel is left. Zero
     /// disconnects at once.
     pub(crate) disconnect_on_empty_channels_after: Duration,
+    /// Whether the client has an access token callback.
+    pub(crate) has_access_token_callback: bool,
+    /// The shortest time between two calls of the access token callback.
+    pub(crate) access_token_refresh_interval: Duration,
+    /// How long before the token's `exp` the callback is asked for a new
+    /// one.
+    pub(crate) access_token_refresh_leeway: Duration,
+    /// The API key, which a joined channel gets in place of a cleared token.
+    pub(crate) api_key: AccessToken,
 }
 
 /// What the machine knows about one channel, as supabase-swift's
@@ -310,6 +347,9 @@ struct ChannelRecord {
     /// The access token the channel last sent, in its `phx_join` or in a
     /// later `access_token`.
     sent_access_token: Option<AccessToken>,
+    /// Whether the channel already rejoined with a fresh token after the
+    /// server refused an expired one, in this run of refusals.
+    has_refreshed_expired_token: bool,
 }
 
 impl ChannelRecord {
@@ -324,6 +364,7 @@ impl ChannelRecord {
             is_automatic_rejoin: false,
             is_removing: false,
             sent_access_token: None,
+            has_refreshed_expired_token: false,
         }
     }
 
@@ -335,6 +376,7 @@ impl ChannelRecord {
             Phase::WaitingToRetry { .. } => self.timed_out_join_ref.as_deref(),
             Phase::Unsubscribed
             | Phase::WaitingForSocket { .. }
+            | Phase::RefreshingToken { .. }
             | Phase::Leaving { .. }
             | Phase::Failed(_) => None,
         }
@@ -359,9 +401,9 @@ impl ChannelRecord {
         }
         match self.phase {
             Phase::Subscribed { .. } => Some(1),
-            Phase::WaitingForSocket { attempt } | Phase::Joining { attempt, .. } => {
-                self.is_automatic_rejoin.then_some(attempt)
-            }
+            Phase::WaitingForSocket { attempt }
+            | Phase::RefreshingToken { attempt }
+            | Phase::Joining { attempt, .. } => self.is_automatic_rejoin.then_some(attempt),
             Phase::WaitingToRetry { attempt, .. } => {
                 self.is_automatic_rejoin.then_some(attempt + 1)
             }
@@ -378,6 +420,11 @@ enum Phase {
     Unsubscribed,
     /// Join attempt `attempt` waits for an open socket.
     WaitingForSocket {
+        /// The number of the attempt, from 1.
+        attempt: u32,
+    },
+    /// Join attempt `attempt` waits for the access token callback.
+    RefreshingToken {
         /// The number of the attempt, from 1.
         attempt: u32,
     },
@@ -420,7 +467,9 @@ impl Phase {
     fn status(&self) -> RealtimeChannelStatus {
         match self {
             Phase::Unsubscribed => RealtimeChannelStatus::Unsubscribed,
-            Phase::WaitingForSocket { attempt } | Phase::Joining { attempt, .. } => {
+            Phase::WaitingForSocket { attempt }
+            | Phase::RefreshingToken { attempt }
+            | Phase::Joining { attempt, .. } => {
                 RealtimeChannelStatus::Subscribing { attempt: *attempt }
             }
             Phase::WaitingToRetry {
@@ -452,6 +501,7 @@ impl Phase {
             }),
             Phase::Unsubscribed
             | Phase::WaitingForSocket { .. }
+            | Phase::RefreshingToken { .. }
             | Phase::Subscribed { .. }
             | Phase::Failed(_) => None,
         }
@@ -489,8 +539,17 @@ pub(crate) struct Machine {
     registered: BTreeSet<ChannelId>,
     /// Whether the disconnect once no channel is left is scheduled.
     idle_disconnect_pending: bool,
-    /// The access token channels join with; `None` joins with the API key.
-    token: Option<AccessToken>,
+    /// The access token channels join with, and the order of its updates.
+    tokens: Tokens,
+    /// When the access token callback was last called.
+    last_token_fetch: Option<Duration>,
+    /// The generation of the callback call in flight.
+    token_fetch_generation: Option<u64>,
+    /// Whether channels whose expired token the server refused wait for a
+    /// callback call after the one in flight.
+    token_refetch_queued: bool,
+    /// Whether [`TimerId::TokenRefresh`] is scheduled.
+    token_refresh_scheduled: bool,
 }
 
 impl Machine {
@@ -506,7 +565,11 @@ impl Machine {
             channels: BTreeMap::new(),
             registered: BTreeSet::new(),
             idle_disconnect_pending: false,
-            token: None,
+            tokens: Tokens::default(),
+            last_token_fetch: None,
+            token_fetch_generation: None,
+            token_refetch_queued: false,
+            token_refresh_scheduled: false,
         }
     }
 
@@ -561,6 +624,13 @@ impl Machine {
             }
             Event::RemoveChannel { channel, waiter } => self.remove_channel(channel, waiter),
             Event::SetAuth(token) => self.set_auth(token),
+            Event::TokenFetched { token, generation } => {
+                self.token_fetched(TokenFetchResult::Returned(token), generation)
+            }
+            Event::TokenFetchFailed { generation } => {
+                self.token_fetched(TokenFetchResult::Failed, generation)
+            }
+            Event::TimerFired(TimerId::TokenRefresh) => self.token_refresh_timer_fired(),
         }
     }
 

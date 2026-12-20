@@ -511,3 +511,61 @@ async fn joins_without_an_access_token_when_none_is_set() {
     subscribed.unwrap();
     assert_eq!(join[4].get("access_token"), None, "{join}");
 }
+
+/// A client of `server` whose access token callback returns `token`.
+fn client_with_callback(
+    server: &Server,
+    token: std::result::Result<Option<&'static str>, &'static str>,
+) -> RealtimeClient {
+    RealtimeClient::builder(server.url(), "anon-key")
+        .access_token(move || async move { token.map(|token| token.map(str::to_owned)) })
+        .build()
+        .unwrap()
+}
+
+/// The `phx_join` the client sends for `channel`, which the server
+/// confirms.
+async fn join_of(server: &Server, channel: &supabase_realtime::RealtimeChannel) -> Value {
+    let joined = async {
+        let (mut socket, _) = server.accept().await;
+        let join = read_text(&mut socket).await;
+        reply(&mut socket, join[1].as_str().unwrap(), "ok", json!({})).await;
+        (join, socket)
+    };
+    let (subscribed, (join, _socket)) = tokio::join!(channel.subscribe(), joined);
+    subscribed.unwrap();
+    join
+}
+
+#[tokio::test]
+async fn joins_with_the_token_the_callback_returns() {
+    let server = Server::start().await;
+    let client = client_with_callback(&server, Ok(Some("user-jwt")));
+    let join = join_of(&server, &client.channel("room:lobby")).await;
+    assert_eq!(join[4]["access_token"], json!("user-jwt"));
+}
+
+#[tokio::test]
+async fn joins_without_a_token_when_the_callback_returns_none() {
+    let server = Server::start().await;
+    let client = client_with_callback(&server, Ok(None));
+    let join = join_of(&server, &client.channel("room:lobby")).await;
+    assert_eq!(join[4].get("access_token"), None, "{join}");
+}
+
+#[tokio::test]
+async fn joins_without_a_token_when_the_callback_fails() {
+    let server = Server::start().await;
+    let client = client_with_callback(&server, Err("signed out"));
+    let join = join_of(&server, &client.channel("room:lobby")).await;
+    assert_eq!(join[4].get("access_token"), None, "{join}");
+}
+
+#[tokio::test]
+async fn stores_the_token_of_the_callback_once_set_auth_none_returns() {
+    let server = Server::start().await;
+    let client = client_with_callback(&server, Ok(Some("user-jwt")));
+    client.set_auth(None).await;
+    let join = join_of(&server, &client.channel("room:lobby")).await;
+    assert_eq!(join[4]["access_token"], json!("user-jwt"));
+}

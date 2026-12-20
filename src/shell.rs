@@ -18,7 +18,7 @@ use tokio::sync::{self, mpsc, oneshot};
 use crate::{
     HeartbeatEvent, RealtimeClientStatus, Result, WebSocketConnection, WebSocketEvent,
     WebSocketFrame, WebSocketSink, WebSocketTransport,
-    client::Registry,
+    client::{AccessTokenCallback, Registry},
     machine::{
         AccessToken, ChannelId, CoreTime, Effect, Event, Machine, Options, Outcome, SocketId,
         TimerId, WaiterId,
@@ -96,8 +96,22 @@ pub(crate) enum Input {
     Heartbeats(mpsc::UnboundedSender<HeartbeatEvent>),
     /// The client created the channel.
     ChannelCreated(ChannelId),
-    /// `set_auth` was called with a token.
-    SetAuth(AccessToken),
+    /// `set_auth` was called.
+    SetAuth {
+        /// The token; `None` asks the access token callback.
+        token: Option<AccessToken>,
+        /// Signalled once the token is applied, or once the callback call
+        /// in flight ends.
+        done: oneshot::Sender<()>,
+    },
+    /// A call of the access token callback ended.
+    TokenFetchEnded {
+        /// The fetch.
+        generation: u64,
+        /// The token the callback returned, or `None` when it failed or did
+        /// not return in time.
+        result: Option<Option<AccessToken>>,
+    },
     /// `remove_channel` was called on a channel, which the registry no
     /// longer holds.
     RemoveChannel {
@@ -177,6 +191,15 @@ pub(crate) struct Shell {
     last_timer: u64,
     /// The caller of the `disconnect` being applied.
     disconnect_done: Option<oneshot::Sender<()>>,
+    /// The access token callback.
+    access_token: Option<AccessTokenCallback>,
+    /// How long a callback call may take before it counts as failed.
+    request_timeout: Duration,
+    /// The callback call in flight: its generation, the task of the call,
+    /// and the task that ends it after the timeout.
+    token_fetch: Option<(u64, AbortHandle, AbortHandle)>,
+    /// The callers of `set_auth(None)` that wait for the call in flight.
+    token_fetch_waiters: Vec<oneshot::Sender<()>>,
 }
 
 impl Shell {
@@ -186,10 +209,12 @@ impl Shell {
         inbox: mpsc::UnboundedSender<Input>,
         transport: Arc<dyn WebSocketTransport>,
         url: String,
+        access_token: Option<AccessTokenCallback>,
         options: Options,
         status: Arc<Mutex<RealtimeClientStatus>>,
         channels: Arc<Mutex<Registry>>,
     ) -> Self {
+        let request_timeout = options.timeout;
         Shell {
             machine: Machine::new(options),
             clock: Clock::start(),
@@ -210,6 +235,10 @@ impl Shell {
             timers: HashMap::new(),
             last_timer: 0,
             disconnect_done: None,
+            access_token,
+            request_timeout,
+            token_fetch: None,
+            token_fetch_waiters: Vec::new(),
         }
     }
 
@@ -276,7 +305,19 @@ impl Shell {
             }
             Input::Heartbeats(subscriber) => self.heartbeat_subscribers.push(subscriber),
             Input::ChannelCreated(channel) => self.apply(Event::ChannelCreated(channel)),
-            Input::SetAuth(token) => self.apply(Event::SetAuth(token)),
+            Input::SetAuth { token, done } => {
+                // Only `set_auth(None)` waits for the callback.
+                let waits = token.is_none();
+                self.apply(Event::SetAuth(token));
+                if waits && self.token_fetch.is_some() {
+                    self.token_fetch_waiters.push(done);
+                } else {
+                    let _ = done.send(());
+                }
+            }
+            Input::TokenFetchEnded { generation, result } => {
+                self.token_fetch_ended(generation, result)
+            }
             Input::RemoveChannel {
                 channel,
                 waiter,
@@ -324,6 +365,7 @@ impl Shell {
         let now = CoreTime {
             elapsed: self.clock.elapsed(),
             jitter: jitter(),
+            date: wall_clock(),
         };
         for effect in in_run_order(self.machine.handle(event, now)) {
             self.run_effect(effect);
@@ -388,6 +430,59 @@ impl Shell {
             // The server closed the channel, which spends it. After
             // `remove_channel` the entry is already gone.
             Effect::FinishChannel(channel) => self.registry().finish(channel),
+            Effect::FetchAccessToken { generation } => self.fetch_access_token(generation),
+        }
+    }
+
+    /// Starts two tasks that race to report fetch `generation` as
+    /// [`Input::TokenFetchEnded`]: the callback call, and a timer that
+    /// reports a failure after the request timeout. The first to arrive
+    /// wins, and the shell stops the other.
+    fn fetch_access_token(&mut self, generation: u64) {
+        if let Some((_, call, timeout)) = self.token_fetch.take() {
+            call.abort();
+            timeout.abort();
+        }
+        // The machine fetches only with a callback.
+        let Some(callback) = &self.access_token else {
+            return;
+        };
+        let call = call_access_token(callback);
+        let inbox = self.inbox.clone();
+        let call = spawn(async move {
+            let result = call.await;
+            let _ = inbox.send(Input::TokenFetchEnded { generation, result });
+        });
+        let wait = sleep(self.request_timeout);
+        let inbox = self.inbox.clone();
+        let timeout = spawn(async move {
+            wait.await;
+            let _ = inbox.send(Input::TokenFetchEnded {
+                generation,
+                result: None,
+            });
+        });
+        self.token_fetch = Some((generation, call, timeout));
+    }
+
+    /// Applies the first result of the fetch in flight and stops both of its
+    /// tasks, so the machine hears of each fetch once. The callers of
+    /// `set_auth(None)` resume after it.
+    fn token_fetch_ended(&mut self, generation: u64, result: Option<Option<AccessToken>>) {
+        let Some((_, call, timeout)) = self
+            .token_fetch
+            .take_if(|(pending, _, _)| *pending == generation)
+        else {
+            return;
+        };
+        call.abort();
+        timeout.abort();
+        self.apply(match result {
+            Some(token) => Event::TokenFetched { token, generation },
+            None => Event::TokenFetchFailed { generation },
+        });
+        for done in self.token_fetch_waiters.drain(..) {
+            let _ = done.send(());
         }
     }
 
@@ -512,6 +607,10 @@ impl Shell {
         for (_, (_, timer)) in self.timers.drain() {
             timer.abort();
         }
+        if let Some((_, call, timeout)) = self.token_fetch.take() {
+            call.abort();
+            timeout.abort();
+        }
         for (_, sink) in self.sinks.drain() {
             close(sink, NORMAL_CLOSURE, "Client deallocated".to_owned(), None);
         }
@@ -529,6 +628,59 @@ fn jitter() -> f64 {
     // The top 53 bits fill the mantissa of an `f64`.
     let bits = RandomState::new().build_hasher().finish() >> 11;
     bits as f64 / (1_u64 << 53) as f64
+}
+
+/// One call of `callback`: the token it returns, or `None` when it fails.
+/// The callback runs in the task that polls the call, so a callback that
+/// panics stops only that task.
+// Native targets run the call on any thread of the runtime.
+#[cfg(not(target_arch = "wasm32"))]
+fn call_access_token(
+    callback: &AccessTokenCallback,
+) -> impl Future<Output = Option<Option<AccessToken>>> + Send + 'static {
+    let callback = Arc::clone(callback);
+    async move {
+        callback()
+            .await
+            .ok()
+            .map(|token| token.map(AccessToken::new))
+    }
+}
+
+/// One call of `callback`: the token it returns, or `None` when it fails.
+/// The callback runs in the task that polls the call, so a callback that
+/// panics stops only that task.
+// wasm32 futures are not `Send`. The JavaScript host has one thread, so the
+// wrapper only lets the call cross the `Send` bound of a task.
+#[cfg(target_arch = "wasm32")]
+fn call_access_token(
+    callback: &AccessTokenCallback,
+) -> impl Future<Output = Option<Option<AccessToken>>> + Send + 'static {
+    let callback = Arc::clone(callback);
+    send_wrapper::SendWrapper::new(async move {
+        callback()
+            .await
+            .ok()
+            .map(|token| token.map(AccessToken::new))
+    })
+}
+
+/// The wall-clock time since the Unix epoch, which a token's `exp` counts
+/// in. A clock set before the epoch reads zero.
+// Native targets read the system clock.
+#[cfg(not(target_arch = "wasm32"))]
+fn wall_clock() -> Duration {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+}
+
+/// The wall-clock time since the Unix epoch, from `Date.now`.
+// wasm32 has no system clock: `SystemTime::now` panics there, and the
+// JavaScript host keeps the time.
+#[cfg(target_arch = "wasm32")]
+fn wall_clock() -> Duration {
+    Duration::from_secs_f64(js_sys::Date::now().max(0.0) / 1000.0)
 }
 
 /// A random number from 0 to 1, from `Math.random`.
@@ -734,11 +886,16 @@ mod tests {
             inbox,
             Arc::new(TungsteniteTransport::new()),
             "ws://127.0.0.1:1/realtime/v1/websocket".to_owned(),
+            None,
             Options {
                 heartbeat_interval: Duration::from_secs(25),
                 timeout: Duration::from_secs(10),
                 version: "realtime-rs/test".to_owned(),
                 disconnect_on_empty_channels_after: Duration::from_secs(50),
+                has_access_token_callback: false,
+                access_token_refresh_interval: Duration::from_secs(10),
+                access_token_refresh_leeway: Duration::from_secs(60),
+                api_key: AccessToken::new("api-key"),
             },
             Arc::new(Mutex::new(RealtimeClientStatus::Disconnected(None))),
             Arc::default(),

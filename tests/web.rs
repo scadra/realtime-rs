@@ -179,3 +179,25 @@ async fn subscribes_with_the_access_token_set() {
     assert_eq!(channel.status(), RealtimeChannelStatus::Subscribed);
     within_wait(client.disconnect()).await;
 }
+
+#[test]
+#[ignore = "needs supabase start"]
+async fn joins_with_the_token_of_the_access_token_callback() {
+    let client = RealtimeClient::builder(realtime_url(), ANON_KEY)
+        .access_token(|| async { Ok::<_, std::convert::Infallible>(Some("not-a-jwt".to_owned())) })
+        .build()
+        .unwrap();
+    let channel = client.channel("room:lobby");
+    // The server refuses the callback's token, so the join carried it. It
+    // waits 5 seconds before it refuses a token.
+    let subscribe = channel.subscribe();
+    let error = match select(pin!(subscribe), TimeoutFuture::new(10_000)).await {
+        Either::Left((result, _)) => result.unwrap_err(),
+        Either::Right(_) => panic!("nothing came within 10000 ms"),
+    };
+    assert_eq!(
+        (error.kind(), error.code()),
+        (ErrorKind::Unauthorized, Some("MalformedJWT"))
+    );
+    within_wait(client.disconnect()).await;
+}

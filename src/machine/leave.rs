@@ -115,6 +115,7 @@ impl Machine {
             // `phx_close` may never come: leave without waiting.
             Phase::Subscribed { .. }
             | Phase::WaitingForSocket { .. }
+            | Phase::RefreshingToken { .. }
             | Phase::Joining { .. }
             | Phase::WaitingToRetry { .. } => {
                 let join_ref = record.current_join_ref().map(str::to_owned);
@@ -169,6 +170,7 @@ impl Machine {
         }
         match record.phase {
             Phase::WaitingForSocket { .. }
+            | Phase::RefreshingToken { .. }
             | Phase::Joining { .. }
             | Phase::WaitingToRetry { .. } => self.leave(channel, None, false),
             Phase::Unsubscribed
@@ -280,7 +282,7 @@ impl Machine {
                 return Vec::new();
             }
             // No join is on the server yet.
-            Phase::WaitingForSocket { .. } => return Vec::new(),
+            Phase::WaitingForSocket { .. } | Phase::RefreshingToken { .. } => return Vec::new(),
             Phase::Unsubscribed | Phase::Leaving { .. } | Phase::Failed(_) => {
                 return self.end_join_closed_by_server(channel);
             }
@@ -303,6 +305,7 @@ impl Machine {
         match record.phase {
             Phase::Leaving { .. } => self.leave_ended(channel, true),
             Phase::WaitingForSocket { .. }
+            | Phase::RefreshingToken { .. }
             | Phase::Joining { .. }
             | Phase::WaitingToRetry { .. } => {
                 let error = RealtimeError::channel_closed_by_server();
@@ -356,8 +359,8 @@ impl Machine {
     }
 
     /// Moves the channels on once the socket went away without a
-    /// `disconnect`: a join in flight or waiting to retry, and a subscribed
-    /// channel, wait for the next socket, which joins them once, and a leave
+    /// `disconnect`: a join in flight, waiting for a token or to retry, and a
+    /// subscribed channel, wait for the next socket, which joins them once, and a leave
     /// is over.
     fn channels_lost_socket(&mut self) -> Vec<Effect> {
         let channels: Vec<_> = self.channels.keys().copied().collect();
@@ -371,7 +374,7 @@ impl Machine {
                     effects.extend(self.leave_ended(channel, true));
                     continue;
                 }
-                Phase::Joining { attempt, .. } => attempt,
+                Phase::Joining { attempt, .. } | Phase::RefreshingToken { attempt } => attempt,
                 Phase::WaitingToRetry { attempt, .. } => attempt + 1,
                 Phase::Subscribed { .. } => {
                     record.is_automatic_rejoin = true;
@@ -391,6 +394,7 @@ impl Machine {
             return Vec::new();
         };
         record.timed_out_join_ref = None;
+        record.has_refreshed_expired_token = false;
         let timer = record.phase.timer(channel);
         let mut effects = self.set_phase(channel, Phase::WaitingForSocket { attempt });
         effects.extend(timer.map(Effect::Cancel));
@@ -412,6 +416,7 @@ impl Machine {
             };
             if let Some(attempt) = record.next_socket_attempt_after_disconnect() {
                 record.is_automatic_rejoin = true;
+                record.has_refreshed_expired_token = false;
                 effects.extend(self.end_join(
                     channel,
                     interrupted.clone(),
@@ -422,6 +427,7 @@ impl Machine {
             match record.phase {
                 Phase::Unsubscribed | Phase::Failed(_) => {}
                 Phase::WaitingForSocket { .. }
+                | Phase::RefreshingToken { .. }
                 | Phase::Joining { .. }
                 | Phase::WaitingToRetry { .. }
                 | Phase::Subscribed { .. }

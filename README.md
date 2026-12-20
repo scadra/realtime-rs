@@ -6,8 +6,9 @@ changes over a WebSocket, on native targets and on `wasm32-unknown-unknown`.
 > **Status:** early development. The client connects, keeps the connection
 > alive with heartbeats, reconnects, disconnects and reports its status, on
 > native targets and in JavaScript hosts. A channel subscribes, rejoins,
-> unsubscribes and is removed; broadcast, presence and Postgres changes come
-> next. Do not use it in production.
+> unsubscribes and is removed, with an access token that the app sets or a
+> callback refreshes; broadcast, presence and Postgres changes come next. Do
+> not use it in production.
 
 ## Example
 

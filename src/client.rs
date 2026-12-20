@@ -2,6 +2,7 @@
 
 use std::{
     fmt,
+    future::Future,
     pin::Pin,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -25,6 +26,14 @@ use crate::{
 /// How long a join waits for its reply, as supabase-swift's default
 /// `requestTimeout`.
 const JOIN_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The shortest time between two calls of the access token callback, as
+/// supabase-swift's `accessTokenRefreshInterval`.
+const ACCESS_TOKEN_REFRESH_INTERVAL: Duration = Duration::from_secs(10);
+
+/// How long before the token's `exp` the client asks the access token
+/// callback for a new one, as supabase-swift's `accessTokenRefreshLeeway`.
+const ACCESS_TOKEN_REFRESH_LEEWAY: Duration = Duration::from_secs(60);
 
 /// The client name and version that a join sends, as supabase-swift's
 /// `X-Client-Info`.
@@ -175,6 +184,7 @@ impl RealtimeClient {
             heartbeat_interval: RealtimeClientBuilder::DEFAULT_HEARTBEAT_INTERVAL,
             disconnect_on_empty_channels_after:
                 RealtimeClientBuilder::DEFAULT_DISCONNECT_ON_EMPTY_CHANNELS_AFTER,
+            access_token: None,
         }
     }
 
@@ -281,8 +291,13 @@ impl RealtimeClient {
     /// that joined, when it changed.
     ///
     /// Until a token is set, channels join with the API key. A token set
-    /// while disconnected goes with the next joins. `None` keeps the stored
-    /// token.
+    /// while disconnected goes with the next joins.
+    ///
+    /// `None` asks the callback of
+    /// [`RealtimeClientBuilder::access_token`] for the token, and returns
+    /// once the call ends. The callback is called at most once every 10
+    /// seconds; within that time the stored token stays. Without a callback,
+    /// `None` keeps the stored token.
     ///
     /// # Example
     ///
@@ -296,11 +311,13 @@ impl RealtimeClient {
     /// # }
     /// ```
     pub async fn set_auth(&self, token: Option<String>) {
-        if let Some(token) = token {
-            let _ = self
-                .inner
-                .inbox
-                .send(Input::SetAuth(AccessToken::new(token)));
+        let (done, ended) = oneshot::channel();
+        let input = Input::SetAuth {
+            token: token.map(AccessToken::new),
+            done,
+        };
+        if self.inner.inbox.send(input).is_ok() {
+            let _ = ended.await;
         }
     }
 
@@ -443,7 +460,29 @@ pub struct RealtimeClientBuilder {
     transport: Option<Arc<dyn WebSocketTransport>>,
     heartbeat_interval: Duration,
     disconnect_on_empty_channels_after: Duration,
+    access_token: Option<AccessTokenCallback>,
 }
+
+/// The error of an access token callback.
+type BoxError = Box<dyn std::error::Error + Send + Sync>;
+
+/// What one call of the access token callback returns.
+type TokenResult = std::result::Result<Option<String>, BoxError>;
+
+/// The access token callback, as the shell calls it.
+// Native targets run the shell's tasks on any thread of the runtime.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type AccessTokenCallback =
+    Arc<dyn Fn() -> crate::BoxFuture<'static, TokenResult> + Send + Sync>;
+
+/// The access token callback, as the shell calls it.
+// wasm32 futures, such as those of a `fetch`, are not `Send`, so the callback
+// need not be. The JavaScript host has one thread, so the wrapper only lets
+// the callback cross the `Send` bound of the client.
+#[cfg(target_arch = "wasm32")]
+pub(crate) type AccessTokenCallback = send_wrapper::SendWrapper<
+    Arc<dyn Fn() -> std::pin::Pin<Box<dyn Future<Output = TokenResult>>>>,
+>;
 
 impl RealtimeClientBuilder {
     /// How long the socket stays open once no channel is left, unless
@@ -479,6 +518,68 @@ impl RealtimeClientBuilder {
     /// that long, as [`RealtimeClientBuilder::heartbeat_interval`] does.
     pub fn disconnect_on_empty_channels_after(mut self, after: Duration) -> Self {
         self.disconnect_on_empty_channels_after = after;
+        self
+    }
+
+    /// Sets the callback that returns the access token channels join with,
+    /// for Realtime authorization and row level security.
+    ///
+    /// The client calls it before each join and on each heartbeat, unless
+    /// the last call is less than 10 seconds old, one minute before the
+    /// token's `exp` while connected, and once after the server refuses an
+    /// expired token. `Ok(None)` means no signed-in user: the client clears
+    /// the token, later joins carry none, and the joined channels get the
+    /// API key. An error, or no answer within 10 seconds, keeps the current
+    /// token. A result that arrives after [`RealtimeClient::set_auth`] set a
+    /// newer token is dropped. On wasm32, the callback and its future need
+    /// not be `Send` or `Sync`.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # async fn run() -> supabase_realtime::Result<()> {
+    /// use std::convert::Infallible;
+    ///
+    /// use supabase_realtime::RealtimeClient;
+    ///
+    /// let client = RealtimeClient::builder("https://abc.supabase.co/realtime/v1", "anon-key")
+    ///     .access_token(|| async { Ok::<_, Infallible>(Some("user-jwt".to_owned())) })
+    ///     .build()?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    // Native targets run the callback on any thread of the runtime.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn access_token<F, Fut, E>(mut self, callback: F) -> Self
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = std::result::Result<Option<String>, E>> + Send + 'static,
+        E: Into<BoxError>,
+    {
+        self.access_token = Some(Arc::new(move || {
+            let call = callback();
+            Box::pin(async move { call.await.map_err(Into::into) })
+        }));
+        self
+    }
+
+    /// Sets the callback that returns the access token channels join with.
+    /// On wasm32, the callback and its future need not be `Send` or `Sync`;
+    /// otherwise as on other targets.
+    // wasm32 futures, such as those of a `fetch`, are not `Send`.
+    #[cfg(target_arch = "wasm32")]
+    pub fn access_token<F, Fut, E>(mut self, callback: F) -> Self
+    where
+        F: Fn() -> Fut + 'static,
+        Fut: Future<Output = std::result::Result<Option<String>, E>> + 'static,
+        E: Into<BoxError>,
+    {
+        let callback: Arc<dyn Fn() -> std::pin::Pin<Box<dyn Future<Output = TokenResult>>>> =
+            Arc::new(move || {
+                let call = callback();
+                Box::pin(async move { call.await.map_err(Into::into) })
+            });
+        self.access_token = Some(send_wrapper::SendWrapper::new(callback));
         self
     }
 
@@ -518,12 +619,17 @@ impl RealtimeClientBuilder {
             timeout: JOIN_TIMEOUT,
             version: CLIENT_INFO.to_owned(),
             disconnect_on_empty_channels_after: self.disconnect_on_empty_channels_after,
+            has_access_token_callback: self.access_token.is_some(),
+            access_token_refresh_interval: ACCESS_TOKEN_REFRESH_INTERVAL,
+            access_token_refresh_leeway: ACCESS_TOKEN_REFRESH_LEEWAY,
+            api_key: AccessToken::new(self.api_key),
         };
         let channels = Arc::new(Mutex::new(Registry::default()));
         let shell = Shell::new(
             inbox.clone(),
             transport,
             url,
+            self.access_token,
             options,
             Arc::clone(&status),
             Arc::clone(&channels),
@@ -545,6 +651,7 @@ impl fmt::Debug for RealtimeClientBuilder {
         f.debug_struct("RealtimeClientBuilder")
             .field("url", &self.url)
             .field("custom_transport", &self.transport.is_some())
+            .field("access_token_callback", &self.access_token.is_some())
             .field("heartbeat_interval", &self.heartbeat_interval)
             .field(
                 "disconnect_on_empty_channels_after",
@@ -671,5 +778,15 @@ mod tests {
         let builder = RealtimeClient::builder("https://abc.supabase.co/realtime/v1", "secret-key");
         let debug = format!("{builder:?}");
         assert!(!debug.contains("secret-key"), "{debug}");
+    }
+
+    #[test]
+    fn shows_only_whether_the_builder_has_an_access_token_callback() {
+        let builder = RealtimeClient::builder("https://abc.supabase.co/realtime/v1", "key")
+            .access_token(|| async {
+                Ok::<_, std::convert::Infallible>(Some("user-jwt".to_owned()))
+            });
+        let debug = format!("{builder:?}");
+        assert!(debug.contains("access_token_callback: true"), "{debug}");
     }
 }

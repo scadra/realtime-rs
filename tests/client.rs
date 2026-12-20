@@ -375,3 +375,50 @@ async fn refuses_a_heartbeat_interval_of_zero() {
         .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::InvalidConfiguration, "{error:?}");
 }
+
+#[tokio::test(start_paused = true)]
+async fn gives_up_on_the_access_token_callback_after_ten_seconds() {
+    let client = client_with_a_hanging_callback();
+    let start = tokio::time::Instant::now();
+    timeout(Duration::from_secs(60), client.set_auth(None))
+        .await
+        .unwrap();
+    assert_eq!(start.elapsed(), Duration::from_secs(10));
+}
+
+/// A client whose access token callback never returns.
+fn client_with_a_hanging_callback() -> RealtimeClient {
+    RealtimeClient::builder("http://127.0.0.1:1/realtime/v1", "anon-key")
+        .access_token(std::future::pending::<Result<Option<String>, std::convert::Infallible>>)
+        .build()
+        .unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn sets_a_token_at_once_while_the_callback_runs() {
+    let client = client_with_a_hanging_callback();
+    let refreshing = client.clone();
+    tokio::spawn(async move { refreshing.set_auth(None).await });
+    tokio::task::yield_now().await;
+    let start = tokio::time::Instant::now();
+    client.set_auth(Some("user-jwt".to_owned())).await;
+    assert_eq!(start.elapsed(), Duration::ZERO);
+}
+
+#[tokio::test(start_paused = true)]
+async fn keeps_running_after_the_access_token_callback_panics() {
+    let client = RealtimeClient::builder("http://127.0.0.1:1/realtime/v1", "anon-key")
+        .access_token(
+            || -> std::future::Ready<Result<Option<String>, std::convert::Infallible>> {
+                panic!("the callback failed")
+            },
+        )
+        .build()
+        .unwrap();
+    client.set_auth(None).await;
+    let mut changes = client.status_changes();
+    assert_eq!(
+        changes.next().await,
+        Some(RealtimeClientStatus::Disconnected(None))
+    );
+}

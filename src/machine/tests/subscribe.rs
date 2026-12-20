@@ -161,21 +161,6 @@ fn fails_the_subscribe_when_the_server_refuses_it_for_good() {
 }
 
 #[test]
-fn fails_the_subscribe_when_the_token_expired() {
-    let mut harness = joining();
-    let reason = "InvalidJWTToken: Token has expired 5 seconds ago";
-    let expired = RealtimeError::join_error(reason);
-    assert_eq!(
-        harness.handle(reply("1", "error", json!({"reason": reason}))),
-        [
-            Effect::Resume(WaiterId(2), Outcome::Failure(expired.clone())),
-            channel_status(RealtimeChannelStatus::Failed(expired)),
-            cancel_join_timeout("1"),
-        ]
-    );
-}
-
-#[test]
 fn waits_and_joins_again_after_a_join_error_that_may_pass() {
     let mut harness = joining();
     let reason = "RealtimeRestarting: try again";

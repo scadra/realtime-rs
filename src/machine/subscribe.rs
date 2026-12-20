@@ -81,6 +81,7 @@ impl Machine {
             Phase::Subscribed { .. } => vec![Effect::Resume(waiter, Outcome::Success)],
             Phase::Unsubscribed | Phase::Failed(_) => {
                 record.subscribe_waiters.push(waiter);
+                record.has_refreshed_expired_token = false;
                 record.is_automatic_rejoin = false;
                 self.send_join(channel, 1)
             }
@@ -93,6 +94,7 @@ impl Machine {
             // The attempt in flight, or the join after the leave, answers
             // this caller too.
             Phase::WaitingForSocket { .. }
+            | Phase::RefreshingToken { .. }
             | Phase::Joining { .. }
             | Phase::WaitingToRetry { .. }
             | Phase::Leaving { .. } => {
@@ -104,25 +106,33 @@ impl Machine {
     }
 
     /// Starts join attempt `attempt` of `channel`: sends `phx_join` on a
-    /// connected socket, and waits for the socket otherwise.
+    /// connected socket, and waits for the socket otherwise. With an access
+    /// token callback, the join first waits for a call in flight, or for a
+    /// new call unless the last one is recent.
     pub(super) fn send_join(&mut self, channel: ChannelId, attempt: u32) -> Vec<Effect> {
         if self.is_connected() {
-            self.push_join(channel, attempt)
+            let fetch = self.refresh_access_token(false);
+            if !self.is_fetching_token() {
+                return self.push_join(channel, attempt);
+            }
+            let mut effects = self.wait_for_token(channel, attempt);
+            effects.extend(fetch);
+            effects
         } else {
             self.wait_for_socket(channel, attempt)
         }
     }
 
     /// Sends the `phx_join` of attempt `attempt`, and starts its timeout.
-    fn push_join(&mut self, channel: ChannelId, attempt: u32) -> Vec<Effect> {
+    pub(super) fn push_join(&mut self, channel: ChannelId, attempt: u32) -> Vec<Effect> {
         let ref_ = self.make_ref();
         let Some(record) = self.channels.get_mut(&channel) else {
             return Vec::new();
         };
         record.timed_out_join_ref = None;
-        record.sent_access_token = self.token.clone();
+        record.sent_access_token = self.tokens.token().cloned();
         let topic = record.wire_topic.clone();
-        let payload = join_payload(&self.options.version, self.token.as_ref());
+        let payload = join_payload(&self.options.version, self.tokens.token());
         let mut effects = self.set_phase(
             channel,
             Phase::Joining {
@@ -295,6 +305,7 @@ impl Machine {
             return Vec::new();
         };
         record.timed_out_join_ref = None;
+        record.has_refreshed_expired_token = false;
         let mut effects: Vec<_> = record
             .subscribe_waiters
             .drain(..)
@@ -310,15 +321,22 @@ impl Machine {
     }
 
     /// Decides what follows a join attempt that failed with `error`: wait and
-    /// rejoin, or fail the subscribe. An expired token fails it until the
-    /// client can refresh one.
+    /// rejoin, or fail the subscribe. The first expired token of a run
+    /// rejoins at once with a fresh one; the next fails the subscribe.
     pub(super) fn join_attempt_failed(
         &mut self,
         channel: ChannelId,
         attempt: u32,
         error: RealtimeError,
     ) -> Vec<Effect> {
+        let has_refreshed = self
+            .channels
+            .get(&channel)
+            .is_some_and(|record| record.has_refreshed_expired_token);
         match error.join_recovery() {
+            JoinRecovery::RefreshToken if !has_refreshed => {
+                self.rejoin_with_fresh_token(channel, attempt + 1)
+            }
             JoinRecovery::Fail | JoinRecovery::RefreshToken => self.fail_subscribe(channel, error),
             JoinRecovery::BackOff => {
                 self.wait_to_rejoin(channel, attempt, RATE_LIMIT_BACKOFF, error)
@@ -337,6 +355,10 @@ impl Machine {
         delay: Duration,
         last_error: RealtimeError,
     ) -> Vec<Effect> {
+        // Another failure ends the run of expired-token refusals.
+        if let Some(record) = self.channels.get_mut(&channel) {
+            record.has_refreshed_expired_token = false;
+        }
         let mut effects = self.set_phase(
             channel,
             Phase::WaitingToRetry {

@@ -66,12 +66,16 @@ impl Machine {
         result.extend(effects);
         if let Connection::Connected(_) = previous {
             result.push(Effect::Cancel(TimerId::Heartbeat));
+            result.extend(self.cancel_token_refresh());
         }
         if let Connection::Connected(_) = self.connection {
             result.push(Effect::Schedule(
                 TimerId::Heartbeat,
                 self.options.heartbeat_interval,
             ));
+            // The refresh timer runs only while connected, so every connect
+            // starts it again.
+            result.extend(self.schedule_token_refresh());
         }
         if let Connection::Connecting { .. } = previous {
             result.extend(self.resolve_connect_waiters());
@@ -206,7 +210,7 @@ impl Machine {
             ref_: ref_.clone(),
             sent_at: self.now.elapsed,
         });
-        vec![
+        let mut effects = vec![
             Effect::Send(Message {
                 join_ref: None,
                 ref_: Some(ref_),
@@ -216,7 +220,9 @@ impl Machine {
             }),
             Effect::PublishHeartbeat(HeartbeatEvent::Sent),
             Effect::Schedule(TimerId::Heartbeat, self.options.heartbeat_interval),
-        ]
+        ];
+        effects.extend(self.refresh_access_token(false));
+        effects
     }
 
     /// Acknowledges the pending heartbeat when `message` replies to it. Any

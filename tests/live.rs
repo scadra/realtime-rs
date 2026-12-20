@@ -230,3 +230,24 @@ async fn fails_a_subscribe_whose_access_token_the_server_refuses() {
     );
     client.disconnect().await;
 }
+
+#[tokio::test]
+#[ignore = "needs supabase start"]
+async fn joins_with_the_token_of_the_access_token_callback() {
+    let client = RealtimeClient::builder(realtime_url(), ANON_KEY)
+        .access_token(|| async { Ok::<_, std::convert::Infallible>(Some("not-a-jwt".to_owned())) })
+        .build()
+        .unwrap();
+    let channel = client.channel("room:lobby");
+    // The server refuses the callback's token, so the join carried it. It
+    // waits 5 seconds before it refuses a token.
+    let error = timeout(Duration::from_secs(10), channel.subscribe())
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(
+        (error.kind(), error.code()),
+        (ErrorKind::Unauthorized, Some("MalformedJWT"))
+    );
+    client.disconnect().await;
+}
