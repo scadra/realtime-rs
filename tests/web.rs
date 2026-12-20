@@ -20,7 +20,7 @@ use futures_util::future::{Either, select};
 use gloo_timers::future::TimeoutFuture;
 use supabase_realtime::{
     ErrorKind, HeartbeatEvent, RealtimeChannelStatus, RealtimeClient, RealtimeClientStatus,
-    StatusChanges,
+    RealtimeServerLogLevel, StatusChanges,
 };
 use wasm_bindgen_test::wasm_bindgen_test as test;
 
@@ -199,5 +199,18 @@ async fn joins_with_the_token_of_the_access_token_callback() {
         (error.kind(), error.code()),
         (ErrorKind::Unauthorized, Some("MalformedJWT"))
     );
+    within_wait(client.disconnect()).await;
+}
+
+#[test]
+#[ignore = "needs supabase start"]
+async fn subscribes_with_a_server_log_level() {
+    let client = RealtimeClient::builder(realtime_url(), ANON_KEY)
+        .server_log_level(RealtimeServerLogLevel::ERROR)
+        .build()
+        .unwrap();
+    let channel = client.channel("room:lobby");
+    within_wait(channel.subscribe()).await.unwrap();
+    assert_eq!(channel.status(), RealtimeChannelStatus::Subscribed);
     within_wait(client.disconnect()).await;
 }

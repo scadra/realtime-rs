@@ -20,7 +20,7 @@ use std::time::Duration;
 use common::WAIT;
 use supabase_realtime::{
     ErrorKind, HeartbeatEvent, RealtimeChannelStatus, RealtimeClient, RealtimeClientStatus,
-    StatusChanges,
+    RealtimeServerLogLevel, StatusChanges,
 };
 use tokio::time::timeout;
 
@@ -249,5 +249,18 @@ async fn joins_with_the_token_of_the_access_token_callback() {
         (error.kind(), error.code()),
         (ErrorKind::Unauthorized, Some("MalformedJWT"))
     );
+    client.disconnect().await;
+}
+
+#[tokio::test]
+#[ignore = "needs supabase start"]
+async fn subscribes_with_a_server_log_level() {
+    let client = RealtimeClient::builder(realtime_url(), ANON_KEY)
+        .server_log_level(RealtimeServerLogLevel::ERROR)
+        .build()
+        .unwrap();
+    let channel = client.channel("room:lobby");
+    timeout(WAIT, channel.subscribe()).await.unwrap().unwrap();
+    assert_eq!(channel.status(), RealtimeChannelStatus::Subscribed);
     client.disconnect().await;
 }

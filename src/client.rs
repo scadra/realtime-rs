@@ -18,7 +18,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::{
     ErrorKind, HeartbeatEvent, RealtimeChannel, RealtimeChannelStatus, RealtimeClientStatus,
-    RealtimeError, Result, WebSocketTransport, endpoint,
+    RealtimeError, RealtimeServerLogLevel, Result, WebSocketTransport, endpoint,
     machine::{AccessToken, ChannelId, Options, Outcome, WaiterId},
     shell::{self, Input, Shell},
 };
@@ -185,6 +185,7 @@ impl RealtimeClient {
             disconnect_on_empty_channels_after:
                 RealtimeClientBuilder::DEFAULT_DISCONNECT_ON_EMPTY_CHANNELS_AFTER,
             access_token: None,
+            server_log_level: None,
         }
     }
 
@@ -461,6 +462,7 @@ pub struct RealtimeClientBuilder {
     heartbeat_interval: Duration,
     disconnect_on_empty_channels_after: Duration,
     access_token: Option<AccessTokenCallback>,
+    server_log_level: Option<RealtimeServerLogLevel>,
 }
 
 /// The error of an access token callback.
@@ -583,6 +585,16 @@ impl RealtimeClientBuilder {
         self
     }
 
+    /// Sets how much the Realtime server logs for this connection. Without
+    /// it, the server keeps its own level.
+    ///
+    /// The client sends the level as the `log_level` query item of the
+    /// WebSocket URL. It does not change what the client itself logs.
+    pub fn server_log_level(mut self, level: RealtimeServerLogLevel) -> Self {
+        self.server_log_level = Some(level);
+        self
+    }
+
     /// Opens connections through `transport` instead of the default of the
     /// target, which [`WebSocketTransport`] names.
     pub fn transport<T>(mut self, transport: T) -> Self
@@ -600,7 +612,8 @@ impl RealtimeClientBuilder {
     /// or `wss`; when the heartbeat interval is zero; when it is called
     /// outside a Tokio runtime on a native target.
     pub fn build(self) -> Result<RealtimeClient> {
-        let url = endpoint::websocket_url(&self.url, &self.api_key)?;
+        let url =
+            endpoint::websocket_url(&self.url, &self.api_key, self.server_log_level.as_ref())?;
         if self.heartbeat_interval.is_zero() {
             return Err(RealtimeError::new(
                 ErrorKind::InvalidConfiguration,
@@ -652,6 +665,7 @@ impl fmt::Debug for RealtimeClientBuilder {
             .field("url", &self.url)
             .field("custom_transport", &self.transport.is_some())
             .field("access_token_callback", &self.access_token.is_some())
+            .field("server_log_level", &self.server_log_level)
             .field("heartbeat_interval", &self.heartbeat_interval)
             .field(
                 "disconnect_on_empty_channels_after",

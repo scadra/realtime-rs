@@ -29,6 +29,7 @@ mod client;
 mod endpoint;
 mod error;
 mod heartbeat;
+mod log_level;
 mod machine;
 mod protocol;
 mod shell;
@@ -40,6 +41,7 @@ pub use client::{Heartbeats, RealtimeClient, RealtimeClientBuilder, StatusChange
 pub use error::{ErrorKind, RealtimeError, Result};
 pub use futures_core;
 pub use heartbeat::HeartbeatEvent;
+pub use log_level::RealtimeServerLogLevel;
 pub use status::{RealtimeChannelStatus, RealtimeClientStatus};
 // tokio-tungstenite opens sockets over TCP, which wasm32 does not have.
 #[cfg(not(target_arch = "wasm32"))]

@@ -11,7 +11,9 @@ use std::time::Duration;
 use common::{HangingTransport, Server, WAIT, read_close, read_text};
 use futures_util::SinkExt;
 use serde_json::json;
-use supabase_realtime::{ErrorKind, HeartbeatEvent, RealtimeClient, RealtimeClientStatus};
+use supabase_realtime::{
+    ErrorKind, HeartbeatEvent, RealtimeClient, RealtimeClientStatus, RealtimeServerLogLevel,
+};
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::{
     Message,
@@ -31,6 +33,21 @@ async fn connects_to_the_websocket_path_with_the_key_and_version() {
     connected.unwrap();
     assert_eq!(uri, "/realtime/v1/websocket?apikey=anon-key&vsn=2.0.0");
     assert_eq!(client.status(), RealtimeClientStatus::Connected);
+}
+
+#[tokio::test]
+async fn sends_the_server_log_level_in_the_websocket_url() {
+    let server = Server::start().await;
+    let client = RealtimeClient::builder(server.url(), "anon-key")
+        .server_log_level(RealtimeServerLogLevel::ERROR)
+        .build()
+        .unwrap();
+    let (connected, (_socket, uri)) = tokio::join!(client.connect(), server.accept());
+    connected.unwrap();
+    assert_eq!(
+        uri,
+        "/realtime/v1/websocket?apikey=anon-key&vsn=2.0.0&log_level=error"
+    );
 }
 
 #[tokio::test]

@@ -7,7 +7,8 @@ use std::future::Future;
 use supabase_realtime::{
     ChannelStatusChanges, ErrorKind, HeartbeatEvent, Heartbeats, RealtimeChannel,
     RealtimeChannelStatus, RealtimeClient, RealtimeClientBuilder, RealtimeClientStatus,
-    RealtimeError, StatusChanges, WebSocketConnection, WebSocketEvent, WebSocketFrame,
+    RealtimeError, RealtimeServerLogLevel, StatusChanges, WebSocketConnection, WebSocketEvent,
+    WebSocketFrame,
 };
 // On wasm32 the tests run in Node and in Chrome under wasm-bindgen-test.
 #[cfg(target_arch = "wasm32")]
@@ -40,6 +41,7 @@ fn the_public_types_are_send_and_sync() {
     send_sync::<RealtimeClientBuilder>();
     send_sync::<RealtimeClientStatus>();
     send_sync::<RealtimeError>();
+    send_sync::<RealtimeServerLogLevel>();
     send_sync::<StatusChanges>();
     // tokio-tungstenite opens sockets over TCP, which wasm32 does not have.
     #[cfg(not(target_arch = "wasm32"))]

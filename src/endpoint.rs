@@ -2,7 +2,7 @@
 
 use url::Url;
 
-use crate::{ErrorKind, RealtimeError, Result};
+use crate::{ErrorKind, RealtimeError, RealtimeServerLogLevel, Result};
 
 /// The protocol version the client speaks, sent as `vsn`.
 const PROTOCOL_VERSION: &str = "2.0.0";
@@ -10,12 +10,17 @@ const PROTOCOL_VERSION: &str = "2.0.0";
 /// Builds the WebSocket URL from the Realtime URL, such as
 /// `https://<project>.supabase.co/realtime/v1`, as supabase-swift does:
 /// `http` becomes `ws`, `https` becomes `wss`, the path gets `/websocket`,
-/// and the query keeps its items and gets `apikey` and `vsn`.
+/// and the query keeps its items and gets `apikey`, `vsn`, and `log_level`
+/// when it is set.
 ///
 /// Fails with [`ErrorKind::InvalidConfiguration`] for a URL that does not
 /// parse, has no host, or has a scheme other than `http`, `https`, `ws` or
 /// `wss`.
-pub(crate) fn websocket_url(url: &str, api_key: &str) -> Result<String> {
+pub(crate) fn websocket_url(
+    url: &str,
+    api_key: &str,
+    log_level: Option<&RealtimeServerLogLevel>,
+) -> Result<String> {
     let invalid = |why: &str| {
         RealtimeError::new(
             ErrorKind::InvalidConfiguration,
@@ -41,6 +46,11 @@ pub(crate) fn websocket_url(url: &str, api_key: &str) -> Result<String> {
         .query_pairs_mut()
         .append_pair("apikey", api_key)
         .append_pair("vsn", PROTOCOL_VERSION);
+    if let Some(level) = log_level {
+        parsed
+            .query_pairs_mut()
+            .append_pair("log_level", level.as_str());
+    }
     Ok(parsed.into())
 }
 
@@ -55,7 +65,7 @@ mod tests {
     #[test]
     fn turns_https_into_wss_and_adds_the_key_and_version() {
         assert_eq!(
-            websocket_url("https://abc.supabase.co/realtime/v1", "key").unwrap(),
+            websocket_url("https://abc.supabase.co/realtime/v1", "key", None).unwrap(),
             "wss://abc.supabase.co/realtime/v1/websocket?apikey=key&vsn=2.0.0"
         );
     }
@@ -63,7 +73,7 @@ mod tests {
     #[test]
     fn turns_http_into_ws_and_keeps_the_port() {
         assert_eq!(
-            websocket_url("http://127.0.0.1:54321/realtime/v1", "key").unwrap(),
+            websocket_url("http://127.0.0.1:54321/realtime/v1", "key", None).unwrap(),
             "ws://127.0.0.1:54321/realtime/v1/websocket?apikey=key&vsn=2.0.0"
         );
     }
@@ -71,7 +81,7 @@ mod tests {
     #[test]
     fn drops_a_trailing_slash_before_adding_the_path() {
         assert_eq!(
-            websocket_url("https://abc.supabase.co/realtime/v1/", "key").unwrap(),
+            websocket_url("https://abc.supabase.co/realtime/v1/", "key", None).unwrap(),
             "wss://abc.supabase.co/realtime/v1/websocket?apikey=key&vsn=2.0.0"
         );
     }
@@ -79,7 +89,7 @@ mod tests {
     #[test]
     fn keeps_the_query_items_of_the_url() {
         assert_eq!(
-            websocket_url("wss://abc.supabase.co/realtime/v1?region=eu", "key").unwrap(),
+            websocket_url("wss://abc.supabase.co/realtime/v1?region=eu", "key", None).unwrap(),
             "wss://abc.supabase.co/realtime/v1/websocket?region=eu&apikey=key&vsn=2.0.0"
         );
     }
@@ -87,20 +97,33 @@ mod tests {
     #[test]
     fn escapes_a_key_with_reserved_characters() {
         assert_eq!(
-            websocket_url("https://abc.supabase.co/realtime/v1", "a+b&c=d").unwrap(),
+            websocket_url("https://abc.supabase.co/realtime/v1", "a+b&c=d", None).unwrap(),
             "wss://abc.supabase.co/realtime/v1/websocket?apikey=a%2Bb%26c%3Dd&vsn=2.0.0"
         );
     }
 
     #[test]
+    fn adds_the_server_log_level_after_the_version() {
+        assert_eq!(
+            websocket_url(
+                "https://abc.supabase.co/realtime/v1",
+                "key",
+                Some(&RealtimeServerLogLevel::WARNING),
+            )
+            .unwrap(),
+            "wss://abc.supabase.co/realtime/v1/websocket?apikey=key&vsn=2.0.0&log_level=warn"
+        );
+    }
+
+    #[test]
     fn rejects_a_url_with_another_scheme() {
-        let error = websocket_url("ftp://abc.supabase.co/realtime/v1", "key").unwrap_err();
+        let error = websocket_url("ftp://abc.supabase.co/realtime/v1", "key", None).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::InvalidConfiguration, "{error:?}");
     }
 
     #[test]
     fn rejects_a_url_without_a_host() {
-        let error = websocket_url("realtime/v1", "key").unwrap_err();
+        let error = websocket_url("realtime/v1", "key", None).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::InvalidConfiguration, "{error:?}");
     }
 }
