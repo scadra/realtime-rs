@@ -13,9 +13,11 @@ mod leave;
 mod subscribe;
 #[cfg(test)]
 mod tests;
+mod token;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fmt,
     time::Duration,
 };
 
@@ -32,6 +34,28 @@ pub(crate) struct WaiterId(pub(crate) u64);
 /// keeps the socket, which the machine cannot hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct SocketId(pub(crate) u64);
+
+/// An access token. Its `Debug` hides it.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct AccessToken(String);
+
+impl AccessToken {
+    /// The token `token`.
+    pub(crate) fn new(token: impl Into<String>) -> Self {
+        AccessToken(token.into())
+    }
+
+    /// The token.
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for AccessToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AccessToken(<redacted>)")
+    }
+}
 
 /// One channel the client created. The shell issues it, and every event and
 /// effect for the channel carries it.
@@ -140,6 +164,8 @@ pub(crate) enum Event {
     },
     /// The client created `channel`.
     ChannelCreated(ChannelId),
+    /// `set_auth` was called with a token.
+    SetAuth(AccessToken),
     /// `remove_channel` was called on a channel.
     RemoveChannel {
         /// The channel.
@@ -281,6 +307,9 @@ struct ChannelRecord {
     /// Whether `remove_channel` removed the channel: it ends once its leave
     /// does.
     is_removing: bool,
+    /// The access token the channel last sent, in its `phx_join` or in a
+    /// later `access_token`.
+    sent_access_token: Option<AccessToken>,
 }
 
 impl ChannelRecord {
@@ -294,6 +323,7 @@ impl ChannelRecord {
             leave_waiters: Vec::new(),
             is_automatic_rejoin: false,
             is_removing: false,
+            sent_access_token: None,
         }
     }
 
@@ -459,6 +489,8 @@ pub(crate) struct Machine {
     registered: BTreeSet<ChannelId>,
     /// Whether the disconnect once no channel is left is scheduled.
     idle_disconnect_pending: bool,
+    /// The access token channels join with; `None` joins with the API key.
+    token: Option<AccessToken>,
 }
 
 impl Machine {
@@ -474,6 +506,7 @@ impl Machine {
             channels: BTreeMap::new(),
             registered: BTreeSet::new(),
             idle_disconnect_pending: false,
+            token: None,
         }
     }
 
@@ -527,6 +560,7 @@ impl Machine {
                 Vec::new()
             }
             Event::RemoveChannel { channel, waiter } => self.remove_channel(channel, waiter),
+            Event::SetAuth(token) => self.set_auth(token),
         }
     }
 

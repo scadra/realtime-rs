@@ -6,8 +6,8 @@ use std::time::Duration;
 use serde_json::{Map, Value, json};
 
 use super::{
-    ChannelId, ChannelRecord, Connection, Effect, Event, Machine, Outcome, Phase, TimerId,
-    WaiterId, inbound,
+    AccessToken, ChannelId, ChannelRecord, Connection, Effect, Event, Machine, Outcome, Phase,
+    TimerId, WaiterId, inbound,
 };
 use crate::{RealtimeError, error::JoinRecovery, protocol::Message};
 
@@ -32,19 +32,24 @@ pub(super) fn rejoin_delay(attempt: u32) -> Duration {
 }
 
 /// The payload of a `phx_join`, with the defaults of supabase-swift's
-/// `RealtimeJoinConfig`. The options of broadcast, presence, Postgres
-/// changes and private channels come with their issues.
-fn join_payload(version: &str) -> Map<String, Value> {
+/// `RealtimeJoinConfig`, and `access_token` when a token is set. The options
+/// of broadcast, presence, Postgres changes and private channels come with
+/// their issues.
+fn join_payload(version: &str, access_token: Option<&AccessToken>) -> Map<String, Value> {
     let config = json!({
         "broadcast": {"ack": false, "self": false, "replication_ready": false},
         "presence": {"key": "", "enabled": false},
         "postgres_changes": [],
         "private": false,
     });
-    Map::from_iter([
+    let mut payload = Map::from_iter([
         ("config".to_owned(), config),
         ("version".to_owned(), Value::from(version)),
-    ])
+    ]);
+    if let Some(token) = access_token {
+        payload.insert("access_token".to_owned(), Value::from(token.as_str()));
+    }
+    payload
 }
 
 impl Machine {
@@ -115,7 +120,9 @@ impl Machine {
             return Vec::new();
         };
         record.timed_out_join_ref = None;
+        record.sent_access_token = self.token.clone();
         let topic = record.wire_topic.clone();
+        let payload = join_payload(&self.options.version, self.token.as_ref());
         let mut effects = self.set_phase(
             channel,
             Phase::Joining {
@@ -128,7 +135,7 @@ impl Machine {
             ref_: Some(ref_.clone()),
             topic,
             event: "phx_join".to_owned(),
-            payload: join_payload(&self.options.version),
+            payload,
         }));
         effects.push(Effect::Schedule(
             TimerId::JoinTimeout { channel, ref_ },

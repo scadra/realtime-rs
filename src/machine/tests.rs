@@ -18,6 +18,7 @@ mod heartbeat;
 mod reconnect;
 mod remove;
 mod subscribe;
+mod token;
 mod unsubscribe;
 
 /// The heartbeat interval of the machine under test.
@@ -148,7 +149,13 @@ fn subscribe(waiter: WaiterId) -> Event {
 /// The `phx_join` with `ref_` of the channel under test, as supabase-swift
 /// encodes it with the default configuration.
 fn join(ref_: &str) -> Effect {
-    let Value::Object(payload) = json!({
+    join_with(ref_, None)
+}
+
+/// The `phx_join` with `ref_` of the channel under test, carrying
+/// `access_token` when it is set.
+fn join_with(ref_: &str, access_token: Option<&str>) -> Effect {
+    let Value::Object(mut payload) = json!({
         "config": {
             "broadcast": {"ack": false, "self": false, "replication_ready": false},
             "presence": {"key": "", "enabled": false},
@@ -159,6 +166,9 @@ fn join(ref_: &str) -> Effect {
     }) else {
         unreachable!("the payload is an object");
     };
+    if let Some(token) = access_token {
+        payload.insert("access_token".to_owned(), json!(token));
+    }
     Effect::Send(Message {
         join_ref: Some(ref_.to_owned()),
         ref_: Some(ref_.to_owned()),

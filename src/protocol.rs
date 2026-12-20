@@ -8,8 +8,9 @@ use serde_json::{Map, Value};
 
 pub(crate) use text::{decode_text, encode_text};
 
-/// One protocol message, whatever frame carried it.
-#[derive(Clone, Debug, PartialEq)]
+/// One protocol message, whatever frame carried it. Its `Debug` hides the
+/// `access_token` of the payload.
+#[derive(Clone, PartialEq)]
 pub(crate) struct Message {
     /// The `ref` of the `phx_join` that opened the channel. `None` for a
     /// message outside a channel, such as a heartbeat.
@@ -20,6 +21,22 @@ pub(crate) struct Message {
     pub(crate) topic: String,
     pub(crate) event: String,
     pub(crate) payload: Map<String, Value>,
+}
+
+impl fmt::Debug for Message {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut payload = self.payload.clone();
+        if let Some(token) = payload.get_mut("access_token") {
+            *token = Value::from("<redacted>");
+        }
+        f.debug_struct("Message")
+            .field("join_ref", &self.join_ref)
+            .field("ref_", &self.ref_)
+            .field("topic", &self.topic)
+            .field("event", &self.event)
+            .field("payload", &payload)
+            .finish()
+    }
 }
 
 /// A frame that is not a valid protocol message.

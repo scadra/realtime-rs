@@ -1,5 +1,5 @@
-//! Subscribe, unsubscribe, removal and the channel status, through the
-//! public API, against a local WebSocket server.
+//! Subscribe, unsubscribe, removal, the channel status and the access
+//! token, through the public API, against a local WebSocket server.
 
 // These tests use Tokio and TCP, which wasm32 does not have.
 #![cfg(not(target_arch = "wasm32"))]
@@ -462,4 +462,52 @@ async fn returns_at_once_from_an_unsubscribe_of_a_channel_being_removed() {
         () = removal => unreachable!("the server never closes the channel"),
         unsubscribed = unsubscribed => unsubscribed.unwrap(),
     }
+}
+
+#[tokio::test]
+async fn joins_with_the_access_token_set() {
+    let server = Server::start().await;
+    let client = client(&server);
+    client.set_auth(Some("user-jwt".to_owned())).await;
+    let channel = client.channel("room:lobby");
+    let joined = async {
+        let (mut socket, _) = server.accept().await;
+        let join = read_text(&mut socket).await;
+        reply(&mut socket, "1", "ok", json!({})).await;
+        (join, socket)
+    };
+    let (subscribed, (join, _socket)) = tokio::join!(channel.subscribe(), joined);
+    subscribed.unwrap();
+    assert_eq!(join[4]["access_token"], json!("user-jwt"));
+}
+
+#[tokio::test]
+async fn sends_a_new_access_token_to_a_subscribed_channel() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let (subscribed, mut socket) = tokio::join!(channel.subscribe(), accept_and_confirm(&server));
+    subscribed.unwrap();
+    client.set_auth(Some("user-jwt".to_owned())).await;
+    assert_eq!(
+        read_text(&mut socket).await,
+        json!(["1", "2", "realtime:room:lobby", "access_token", {"access_token": "user-jwt"}])
+    );
+}
+
+#[tokio::test]
+async fn joins_without_an_access_token_when_none_is_set() {
+    let server = Server::start().await;
+    let client = client(&server);
+    client.set_auth(None).await;
+    let channel = client.channel("room:lobby");
+    let joined = async {
+        let (mut socket, _) = server.accept().await;
+        let join = read_text(&mut socket).await;
+        reply(&mut socket, "1", "ok", json!({})).await;
+        (join, socket)
+    };
+    let (subscribed, (join, _socket)) = tokio::join!(channel.subscribe(), joined);
+    subscribed.unwrap();
+    assert_eq!(join[4].get("access_token"), None, "{join}");
 }

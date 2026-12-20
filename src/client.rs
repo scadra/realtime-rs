@@ -18,7 +18,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::{
     ErrorKind, HeartbeatEvent, RealtimeChannel, RealtimeChannelStatus, RealtimeClientStatus,
     RealtimeError, Result, WebSocketTransport, endpoint,
-    machine::{ChannelId, Options, Outcome, WaiterId},
+    machine::{AccessToken, ChannelId, Options, Outcome, WaiterId},
     shell::{self, Input, Shell},
 };
 
@@ -274,6 +274,34 @@ impl RealtimeClient {
         });
         let _ = self.inner.inbox.send(Input::ChannelCreated(id));
         channel
+    }
+
+    /// Sets the access token that channels join with, for Realtime
+    /// authorization and row level security, and sends it to the channels
+    /// that joined, when it changed.
+    ///
+    /// Until a token is set, channels join with the API key. A token set
+    /// while disconnected goes with the next joins. `None` keeps the stored
+    /// token.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # async fn run() -> supabase_realtime::Result<()> {
+    /// use supabase_realtime::RealtimeClient;
+    ///
+    /// let client = RealtimeClient::new("https://abc.supabase.co/realtime/v1", "anon-key")?;
+    /// client.set_auth(Some("user-jwt".to_owned())).await;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn set_auth(&self, token: Option<String>) {
+        if let Some(token) = token {
+            let _ = self
+                .inner
+                .inbox
+                .send(Input::SetAuth(AccessToken::new(token)));
+        }
     }
 
     /// Every channel this client created and did not remove, in creation

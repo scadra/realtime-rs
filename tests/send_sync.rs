@@ -70,5 +70,6 @@ fn the_futures_are_send() {
         },
     );
     send_future(|client: RealtimeClient| async move { client.remove_all_channels().await });
+    send_future(|client: RealtimeClient| async move { client.set_auth(None).await });
     send_future(|mut changes: ChannelStatusChanges| async move { changes.next().await });
 }

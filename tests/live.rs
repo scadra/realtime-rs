@@ -1,6 +1,6 @@
-//! Connect, disconnect, status, heartbeats, subscribe, unsubscribe and
-//! channel removal, through the public API, against a real Realtime server:
-//! the local stack of `supabase start`, as supabase-swift's
+//! Connect, disconnect, status, heartbeats, subscribe, unsubscribe, channel
+//! removal and the access token, through the public API, against a real
+//! Realtime server: the local stack of `supabase start`, as supabase-swift's
 //! `RealtimeIntegrationTests`.
 //!
 //! The tests are ignored by default. To run them:
@@ -198,6 +198,35 @@ async fn removes_a_subscribed_channel() {
     assert_eq!(
         (client.channels().len(), channel.status()),
         (0, RealtimeChannelStatus::Unsubscribed)
+    );
+    client.disconnect().await;
+}
+
+#[tokio::test]
+#[ignore = "needs supabase start"]
+async fn subscribes_with_the_access_token_set() {
+    let client = client(ANON_KEY);
+    client.set_auth(Some(ANON_KEY.to_owned())).await;
+    let channel = client.channel("room:lobby");
+    timeout(WAIT, channel.subscribe()).await.unwrap().unwrap();
+    assert_eq!(channel.status(), RealtimeChannelStatus::Subscribed);
+    client.disconnect().await;
+}
+
+#[tokio::test]
+#[ignore = "needs supabase start"]
+async fn fails_a_subscribe_whose_access_token_the_server_refuses() {
+    let client = client(ANON_KEY);
+    client.set_auth(Some("not-a-jwt".to_owned())).await;
+    let channel = client.channel("room:lobby");
+    // The server waits 5 seconds before it refuses a token.
+    let error = timeout(Duration::from_secs(10), channel.subscribe())
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(
+        (error.kind(), error.code()),
+        (ErrorKind::Unauthorized, Some("MalformedJWT"))
     );
     client.disconnect().await;
 }

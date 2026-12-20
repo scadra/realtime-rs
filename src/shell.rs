@@ -20,7 +20,8 @@ use crate::{
     WebSocketFrame, WebSocketSink, WebSocketTransport,
     client::Registry,
     machine::{
-        ChannelId, CoreTime, Effect, Event, Machine, Options, Outcome, SocketId, TimerId, WaiterId,
+        AccessToken, ChannelId, CoreTime, Effect, Event, Machine, Options, Outcome, SocketId,
+        TimerId, WaiterId,
     },
     protocol::{self, Message},
     transport::Events,
@@ -95,6 +96,8 @@ pub(crate) enum Input {
     Heartbeats(mpsc::UnboundedSender<HeartbeatEvent>),
     /// The client created the channel.
     ChannelCreated(ChannelId),
+    /// `set_auth` was called with a token.
+    SetAuth(AccessToken),
     /// `remove_channel` was called on a channel, which the registry no
     /// longer holds.
     RemoveChannel {
@@ -273,6 +276,7 @@ impl Shell {
             }
             Input::Heartbeats(subscriber) => self.heartbeat_subscribers.push(subscriber),
             Input::ChannelCreated(channel) => self.apply(Event::ChannelCreated(channel)),
+            Input::SetAuth(token) => self.apply(Event::SetAuth(token)),
             Input::RemoveChannel {
                 channel,
                 waiter,
