@@ -51,6 +51,8 @@ impl Machine {
     pub(super) fn transition_connection(&mut self, event: Event) -> Vec<Effect> {
         if let Event::DisconnectRequested { .. } = event {
             self.last_ref = 0;
+            // `CancelAllTasks` cancels the idle disconnect too.
+            self.idle_disconnect_pending = false;
         }
         let previous = self.connection.clone();
         let effects = self.connection_table(event);

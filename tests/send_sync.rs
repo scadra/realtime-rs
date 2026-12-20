@@ -64,5 +64,11 @@ fn the_futures_are_send() {
     send_future(|mut changes: StatusChanges| async move { changes.next().await });
     send_future(|channel: RealtimeChannel| async move { channel.subscribe().await });
     send_future(|channel: RealtimeChannel| async move { channel.unsubscribe().await });
+    send_future(
+        |(client, channel): (RealtimeClient, RealtimeChannel)| async move {
+            client.remove_channel(&channel).await
+        },
+    );
+    send_future(|client: RealtimeClient| async move { client.remove_all_channels().await });
     send_future(|mut changes: ChannelStatusChanges| async move { changes.next().await });
 }

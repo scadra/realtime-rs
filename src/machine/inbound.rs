@@ -20,14 +20,20 @@ impl Machine {
         }
     }
 
-    /// The channel of the wire topic `topic` whose frames carry `join_ref`,
-    /// or the channel of the topic when the frame carries none.
+    /// The channel of the wire topic `topic` whose frames carry `join_ref`:
+    /// the channel of that join, or of the leave that ends it. With no
+    /// `join_ref`, the live channel of the topic.
     pub(super) fn routed_channel(&self, topic: &str, join_ref: Option<&str>) -> Option<ChannelId> {
         self.channels
             .iter()
             .find(|(_, record)| {
                 record.wire_topic == topic
-                    && join_ref.is_none_or(|join_ref| record.inbound_join_ref() == Some(join_ref))
+                    && match join_ref {
+                        Some(join_ref) => record.inbound_join_ref() == Some(join_ref),
+                        // The live channel of the topic, not one being
+                        // removed.
+                        None => !record.is_removing,
+                    }
             })
             .map(|(channel, _)| *channel)
     }

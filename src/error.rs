@@ -42,6 +42,10 @@ pub enum ErrorKind {
     ChannelClosedByServer,
     /// The server reported an error on the channel (`phx_error`).
     ChannelError,
+    /// [`RealtimeClient::remove_channel`](crate::RealtimeClient::remove_channel)
+    /// removed the channel, or the server closed it: get a new one from
+    /// [`RealtimeClient::channel`](crate::RealtimeClient::channel).
+    ChannelRemoved,
 }
 
 /// The server codes that a join reason starts with, after which a retry
@@ -286,6 +290,18 @@ impl RealtimeError {
         )
     }
 
+    /// The error of a call on a channel that the client removed or the
+    /// server closed.
+    pub(crate) fn channel_removed() -> Self {
+        RealtimeError {
+            retry_override: Some(false),
+            ..RealtimeError::new(
+                ErrorKind::ChannelRemoved,
+                "the channel was removed from the client or closed by the server",
+            )
+        }
+    }
+
     /// The error of a subscribe that an unsubscribe stopped.
     pub(crate) fn unsubscribed_while_subscribing() -> Self {
         RealtimeError::new(
@@ -431,6 +447,11 @@ mod tests {
                 ErrorKind::Server,
             ]
         );
+    }
+
+    #[test]
+    fn does_not_retry_a_call_on_a_removed_channel() {
+        assert!(!RealtimeError::channel_removed().is_retryable());
     }
 
     #[test]

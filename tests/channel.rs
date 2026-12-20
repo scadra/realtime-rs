@@ -1,15 +1,17 @@
-//! Subscribe and the channel status, through the public API, against a local
-//! WebSocket server.
+//! Subscribe, unsubscribe, removal and the channel status, through the
+//! public API, against a local WebSocket server.
 
 // These tests use Tokio and TCP, which wasm32 does not have.
 #![cfg(not(target_arch = "wasm32"))]
 
 mod common;
 
-use common::{Server, ServerSocket, WAIT, read_text};
+use std::time::Duration;
+
+use common::{Server, ServerSocket, WAIT, read_close, read_text};
 use futures_util::SinkExt;
 use serde_json::{Value, json};
-use supabase_realtime::{ErrorKind, RealtimeChannelStatus, RealtimeClient};
+use supabase_realtime::{ErrorKind, RealtimeChannelStatus, RealtimeClient, RealtimeClientStatus};
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -261,4 +263,203 @@ async fn returns_at_once_from_an_unsubscribe_once_the_client_is_gone() {
     let server = Server::start().await;
     let channel = client(&server).channel("room:lobby");
     timeout(WAIT, channel.unsubscribe()).await.unwrap();
+}
+
+/// A client of `server` that disconnects 50 milliseconds after the last
+/// channel is removed.
+fn quickly_idle_client(server: &Server) -> RealtimeClient {
+    RealtimeClient::builder(server.url(), "anon-key")
+        .disconnect_on_empty_channels_after(Duration::from_millis(50))
+        .build()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn lists_the_channels_it_created_and_did_not_remove() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let (lobby, other) = (client.channel("room:lobby"), client.channel("room:other"));
+    client.remove_channel(&lobby).await;
+    let topics: Vec<_> = client
+        .channels()
+        .iter()
+        .map(|channel| channel.topic().to_owned())
+        .collect();
+    assert_eq!(
+        (topics, other.topic()),
+        (vec!["room:other".to_owned()], "room:other")
+    );
+}
+
+#[tokio::test]
+async fn sends_a_leave_and_returns_once_the_server_closes_a_removed_channel() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let (subscribed, mut socket) = tokio::join!(channel.subscribe(), accept_and_confirm(&server));
+    subscribed.unwrap();
+    let closed = async {
+        let leave = read_text(&mut socket).await;
+        close(&mut socket, "1", "2").await;
+        leave
+    };
+    let ((), leave) = tokio::join!(client.remove_channel(&channel), closed);
+    assert_eq!(
+        (leave, channel.status()),
+        (
+            json!(["1", "2", "realtime:room:lobby", "phx_leave", {}]),
+            RealtimeChannelStatus::Unsubscribed
+        )
+    );
+}
+
+#[tokio::test]
+async fn ends_the_status_stream_of_a_removed_channel() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let mut changes = channel.status_changes();
+    changes.next().await;
+    client.remove_channel(&channel).await;
+    assert_eq!(timeout(WAIT, changes.next()).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn fails_a_subscribe_on_a_removed_channel() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    client.remove_channel(&channel).await;
+    let error = channel.subscribe().await.unwrap_err();
+    assert_eq!(
+        (error.kind(), error.message()),
+        (
+            ErrorKind::ChannelRemoved,
+            "the channel was removed from the client or closed by the server"
+        )
+    );
+}
+
+#[tokio::test]
+async fn creates_a_new_channel_for_the_topic_of_a_removed_one() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let removed = client.channel("room:lobby");
+    client.remove_channel(&removed).await;
+    let channel = client.channel("room:lobby");
+    let (subscribed, _socket) = tokio::join!(channel.subscribe(), accept_and_confirm(&server));
+    subscribed.unwrap();
+    assert_eq!(
+        (removed.status(), channel.status()),
+        (
+            RealtimeChannelStatus::Unsubscribed,
+            RealtimeChannelStatus::Subscribed
+        )
+    );
+}
+
+#[tokio::test]
+async fn removes_a_channel_that_the_server_closed() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let mut changes = channel.status_changes();
+    let (subscribed, mut socket) = tokio::join!(channel.subscribe(), accept_and_confirm(&server));
+    subscribed.unwrap();
+    close(&mut socket, "1", "1").await;
+    while timeout(WAIT, changes.next()).await.unwrap().is_some() {}
+    assert_eq!(
+        (
+            client.channels().len(),
+            channel.subscribe().await.unwrap_err().kind()
+        ),
+        (0, ErrorKind::ChannelRemoved)
+    );
+}
+
+#[tokio::test]
+async fn returns_at_once_on_a_channel_of_another_client() {
+    let server = Server::start().await;
+    let other = client(&server).channel("room:lobby");
+    let client = client(&server);
+    let _channel = client.channel("room:lobby");
+    timeout(WAIT, client.remove_channel(&other)).await.unwrap();
+    assert_eq!(client.channels().len(), 1);
+}
+
+#[tokio::test]
+async fn disconnects_once_no_channel_was_left_for_a_while() {
+    let server = Server::start().await;
+    let client = quickly_idle_client(&server);
+    let channel = client.channel("room:lobby");
+    let (subscribed, mut socket) = tokio::join!(channel.subscribe(), accept_and_confirm(&server));
+    subscribed.unwrap();
+    let left = async {
+        read_text(&mut socket).await;
+        close(&mut socket, "1", "2").await;
+        read_close(&mut socket).await
+    };
+    let ((), closed) = tokio::join!(client.remove_channel(&channel), left);
+    assert_eq!(
+        (closed, client.status()),
+        (
+            Some((1000, "Client disconnect".to_owned())),
+            RealtimeClientStatus::Disconnected(None)
+        )
+    );
+}
+
+#[tokio::test]
+async fn keeps_the_socket_for_a_channel_that_subscribes_in_time() {
+    let server = Server::start().await;
+    let client = RealtimeClient::builder(server.url(), "anon-key")
+        .disconnect_on_empty_channels_after(Duration::from_millis(300))
+        .build()
+        .unwrap();
+    let (connected, (mut socket, _)) = tokio::join!(client.connect(), server.accept());
+    connected.unwrap();
+    client.remove_channel(&client.channel("room:old")).await;
+    let channel = client.channel("room:lobby");
+    let confirmed = async {
+        let join = read_text(&mut socket).await;
+        reply(&mut socket, join[1].as_str().unwrap(), "ok", json!({})).await;
+        socket
+    };
+    let (subscribed, _socket) = tokio::join!(channel.subscribe(), confirmed);
+    subscribed.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(client.status(), RealtimeClientStatus::Connected);
+}
+
+#[tokio::test]
+async fn disconnects_at_once_after_removing_every_channel() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let (connected, (mut socket, _)) = tokio::join!(client.connect(), server.accept());
+    connected.unwrap();
+    client.channel("room:one");
+    client.channel("room:two");
+    client.remove_all_channels().await;
+    assert_eq!(
+        (client.channels().len(), read_close(&mut socket).await),
+        (0, Some((1000, "Client disconnect".to_owned())))
+    );
+}
+
+#[tokio::test]
+async fn returns_at_once_from_an_unsubscribe_of_a_channel_being_removed() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let (subscribed, mut socket) = tokio::join!(channel.subscribe(), accept_and_confirm(&server));
+    subscribed.unwrap();
+    let unsubscribed = async {
+        read_text(&mut socket).await;
+        timeout(WAIT, channel.unsubscribe()).await
+    };
+    let removal = client.remove_channel(&channel);
+    tokio::select! {
+        () = removal => unreachable!("the server never closes the channel"),
+        unsubscribed = unsubscribed => unsubscribed.unwrap(),
+    }
 }

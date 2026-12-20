@@ -16,6 +16,7 @@ mod channel_loss;
 mod connection;
 mod heartbeat;
 mod reconnect;
+mod remove;
 mod subscribe;
 mod unsubscribe;
 
@@ -28,6 +29,10 @@ const JOIN_TIMEOUT: Duration = Duration::from_secs(10);
 /// The client version that the machine under test sends.
 const VERSION: &str = "realtime-rs/test";
 
+/// The wait before the machine under test disconnects once no channel is
+/// left.
+const IDLE_DISCONNECT: Duration = Duration::from_secs(50);
+
 /// The jitter the harness passes, unless a test sets another.
 const JITTER: f64 = 0.5;
 
@@ -38,19 +43,29 @@ struct Harness {
 }
 
 impl Harness {
-    /// A disconnected machine at time zero.
+    /// A disconnected machine at time zero, whose client created the
+    /// channel under test.
     fn new() -> Self {
-        Harness {
+        Harness::with_idle_disconnect(IDLE_DISCONNECT)
+    }
+
+    /// A machine as [`Harness::new`], which disconnects `after` once no
+    /// channel is left.
+    fn with_idle_disconnect(after: Duration) -> Self {
+        let mut harness = Harness {
             machine: Machine::new(Options {
                 heartbeat_interval: HEARTBEAT_INTERVAL,
                 timeout: JOIN_TIMEOUT,
                 version: VERSION.to_owned(),
+                disconnect_on_empty_channels_after: after,
             }),
             now: CoreTime {
                 elapsed: Duration::ZERO,
                 jitter: JITTER,
             },
-        }
+        };
+        assert_eq!(harness.handle(Event::ChannelCreated(CHANNEL)), []);
+        harness
     }
 
     /// Hands `event` to the machine at the current time and returns its
@@ -234,5 +249,13 @@ fn leave_timeout(ref_: &str) -> TimerId {
     TimerId::LeaveTimeout {
         channel: CHANNEL,
         ref_: ref_.to_owned(),
+    }
+}
+
+/// The removal of the channel under test for `waiter`.
+fn remove(waiter: WaiterId) -> Event {
+    Event::RemoveChannel {
+        channel: CHANNEL,
+        waiter,
     }
 }

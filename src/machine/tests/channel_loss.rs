@@ -166,15 +166,6 @@ fn joins_again_when_the_server_reports_an_error_on_a_subscribed_channel() {
 }
 
 #[test]
-fn unsubscribes_a_subscribed_channel_that_the_server_closed() {
-    let mut harness = Harness::subscribed(SocketId(1));
-    assert_eq!(
-        harness.handle(server_message(Some("1"), Some("1"), "phx_close", json!({}))),
-        [channel_status(RealtimeChannelStatus::Unsubscribed)]
-    );
-}
-
-#[test]
 fn fails_a_join_that_the_server_closed() {
     let mut harness = Harness::connected(SocketId(1));
     harness.handle(subscribe(WaiterId(2)));
@@ -185,6 +176,7 @@ fn fails_a_join_that_the_server_closed() {
             Effect::Resume(WaiterId(2), Outcome::Failure(closed.clone())),
             channel_status(RealtimeChannelStatus::Failed(closed)),
             cancel_join_timeout("1"),
+            Effect::FinishChannel(CHANNEL),
         ]
     );
 }
@@ -379,13 +371,16 @@ fn keeps_a_subscribed_channel_without_callers_when_the_server_stops_the_client()
 }
 
 #[test]
-fn unsubscribes_a_failed_channel_that_the_server_closed() {
+fn drops_a_failed_channel_that_the_server_closed() {
     let mut harness = Harness::connected(SocketId(1));
     harness.handle(subscribe(WaiterId(2)));
     harness.handle(reply("1", "error", json!({"reason": "Unauthorized: no"})));
     assert_eq!(
         harness.handle(server_message(None, None, "phx_close", json!({}))),
-        [channel_status(RealtimeChannelStatus::Unsubscribed)]
+        [
+            channel_status(RealtimeChannelStatus::Unsubscribed),
+            Effect::FinishChannel(CHANNEL),
+        ]
     );
 }
 
@@ -408,7 +403,7 @@ fn fails_a_new_first_join_on_a_disconnect_after_a_rejoin_failed() {
     });
     harness.handle(Event::TimerFired(TimerId::Reconnect));
     harness.handle(Event::SocketOpened(SocketId(2)));
-    harness.handle(server_message(Some("2"), Some("2"), "phx_close", json!({})));
+    harness.handle(reply("2", "error", json!({"reason": "Unauthorized: no"})));
     harness.handle(subscribe(WaiterId(3)));
     let interrupted = RealtimeError::disconnected_while_subscribing();
     assert_eq!(

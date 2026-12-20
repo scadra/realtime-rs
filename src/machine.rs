@@ -14,7 +14,10 @@ mod subscribe;
 #[cfg(test)]
 mod tests;
 
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use crate::{
     HeartbeatEvent, RealtimeChannelStatus, RealtimeClientStatus, RealtimeError, protocol::Message,
@@ -66,6 +69,9 @@ pub(crate) enum TimerId {
         /// The channel.
         channel: ChannelId,
     },
+    /// No channel was left for the wait of
+    /// [`Options::disconnect_on_empty_channels_after`].
+    IdleDisconnect,
     /// The leave `ref_` of `channel` had no `phx_close` in time.
     LeaveTimeout {
         /// The channel.
@@ -132,6 +138,15 @@ pub(crate) enum Event {
         /// The caller, which resumes once the join is confirmed or fails.
         waiter: WaiterId,
     },
+    /// The client created `channel`.
+    ChannelCreated(ChannelId),
+    /// `remove_channel` was called on a channel.
+    RemoveChannel {
+        /// The channel.
+        channel: ChannelId,
+        /// The caller, which resumes once the channel is removed.
+        waiter: WaiterId,
+    },
     /// `unsubscribe` was called on a channel.
     Unsubscribe {
         /// The channel.
@@ -178,6 +193,9 @@ pub(crate) enum Effect {
     PublishHeartbeat(HeartbeatEvent),
     /// Publishes a new status of a channel.
     PublishChannelStatus(ChannelId, RealtimeChannelStatus),
+    /// Ends the status streams of a channel that is gone, and spends its
+    /// handles.
+    FinishChannel(ChannelId),
 }
 
 /// The state of the connection.
@@ -238,6 +256,9 @@ pub(crate) struct Options {
     /// The client name and version that a join sends, as supabase-swift's
     /// `X-Client-Info`.
     pub(crate) version: String,
+    /// How long the socket stays open once no channel is left. Zero
+    /// disconnects at once.
+    pub(crate) disconnect_on_empty_channels_after: Duration,
 }
 
 /// What the machine knows about one channel, as supabase-swift's
@@ -257,6 +278,9 @@ struct ChannelRecord {
     /// Whether the client started the join in flight on its own, after a
     /// socket loss or a `phx_error`.
     is_automatic_rejoin: bool,
+    /// Whether `remove_channel` removed the channel: it ends once its leave
+    /// does.
+    is_removing: bool,
 }
 
 impl ChannelRecord {
@@ -269,6 +293,7 @@ impl ChannelRecord {
             subscribe_waiters: Vec::new(),
             leave_waiters: Vec::new(),
             is_automatic_rejoin: false,
+            is_removing: false,
         }
     }
 
@@ -296,8 +321,12 @@ impl ChannelRecord {
 
     /// The attempt with which the channel waits for the next socket after a
     /// `disconnect`, or `None` when its join ends there. A subscribed channel
-    /// and a rejoin the client started go on; a first join and a leave end.
+    /// and a rejoin the client started go on; a first join, a leave and a
+    /// removed channel end.
     fn next_socket_attempt_after_disconnect(&self) -> Option<u32> {
+        if self.is_removing {
+            return None;
+        }
         match self.phase {
             Phase::Subscribed { .. } => Some(1),
             Phase::WaitingForSocket { attempt } | Phase::Joining { attempt, .. } => {
@@ -423,8 +452,13 @@ pub(crate) struct Machine {
     /// The heartbeat sent on the current socket that the server has not
     /// acknowledged.
     pending_heartbeat: Option<PendingHeartbeat>,
-    /// The channels that subscribed at least once.
+    /// The channels that subscribed at least once and are not gone.
     channels: BTreeMap<ChannelId, ChannelRecord>,
+    /// The channels the client created and did not remove, as the
+    /// registry of the client.
+    registered: BTreeSet<ChannelId>,
+    /// Whether the disconnect once no channel is left is scheduled.
+    idle_disconnect_pending: bool,
 }
 
 impl Machine {
@@ -438,6 +472,8 @@ impl Machine {
             last_ref: 0,
             pending_heartbeat: None,
             channels: BTreeMap::new(),
+            registered: BTreeSet::new(),
+            idle_disconnect_pending: false,
         }
     }
 
@@ -464,6 +500,14 @@ impl Machine {
             }
             Event::TimerFired(TimerId::Heartbeat) => self.heartbeat_timer_fired(),
             Event::TimerFired(TimerId::Reconnect) => self.transition_connection(event),
+            Event::TimerFired(TimerId::IdleDisconnect) => {
+                let mut effects = self.transition_connection(Event::DisconnectRequested {
+                    code: None,
+                    reason: None,
+                });
+                effects.extend(self.disconnect_channels());
+                effects
+            }
             Event::TimerFired(TimerId::JoinTimeout { channel, ref_ }) => {
                 self.join_timed_out(channel, &ref_)
             }
@@ -478,6 +522,11 @@ impl Machine {
                 waiter,
             } => self.subscribe(channel, &topic, waiter),
             Event::Unsubscribe { channel, waiter } => self.unsubscribe(channel, waiter),
+            Event::ChannelCreated(channel) => {
+                self.registered.insert(channel);
+                Vec::new()
+            }
+            Event::RemoveChannel { channel, waiter } => self.remove_channel(channel, waiter),
         }
     }
 

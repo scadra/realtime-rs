@@ -5,7 +5,7 @@
 use std::{
     collections::HashMap,
     future::Future,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 
@@ -16,8 +16,9 @@ use futures_util::{
 use tokio::sync::{self, mpsc, oneshot};
 
 use crate::{
-    HeartbeatEvent, RealtimeChannelStatus, RealtimeClientStatus, Result, WebSocketConnection,
-    WebSocketEvent, WebSocketFrame, WebSocketSink, WebSocketTransport,
+    HeartbeatEvent, RealtimeClientStatus, Result, WebSocketConnection, WebSocketEvent,
+    WebSocketFrame, WebSocketSink, WebSocketTransport,
+    client::Registry,
     machine::{
         ChannelId, CoreTime, Effect, Event, Machine, Options, Outcome, SocketId, TimerId, WaiterId,
     },
@@ -92,12 +93,17 @@ pub(crate) enum Input {
     StatusChanges(mpsc::UnboundedSender<RealtimeClientStatus>),
     /// A new subscriber of the heartbeat cycle.
     Heartbeats(mpsc::UnboundedSender<HeartbeatEvent>),
-    /// `channel` was created, with the status that its handles read.
-    ChannelCreated {
+    /// The client created the channel.
+    ChannelCreated(ChannelId),
+    /// `remove_channel` was called on a channel, which the registry no
+    /// longer holds.
+    RemoveChannel {
         /// The channel.
         channel: ChannelId,
-        /// Where its status goes.
-        status: Arc<Mutex<RealtimeChannelStatus>>,
+        /// The caller.
+        waiter: WaiterId,
+        /// Where the outcome goes.
+        reply: oneshot::Sender<Outcome>,
     },
     /// `subscribe` was called on a channel.
     Subscribe {
@@ -119,22 +125,8 @@ pub(crate) enum Input {
         /// Where the outcome goes.
         reply: oneshot::Sender<Outcome>,
     },
-    /// A new subscriber of the status of a channel.
-    ChannelStatusChanges {
-        /// The channel.
-        channel: ChannelId,
-        /// The subscriber.
-        subscriber: mpsc::UnboundedSender<RealtimeChannelStatus>,
-    },
     /// The last client handle is gone.
     Shutdown,
-}
-
-/// The status of a channel, as the shell publishes it.
-struct ChannelStatus {
-    /// The last status published, for `RealtimeChannel::status`.
-    current: Arc<Mutex<RealtimeChannelStatus>>,
-    subscribers: Vec<mpsc::UnboundedSender<RealtimeChannelStatus>>,
 }
 
 /// The task that sends the frames of the installed socket, in order.
@@ -160,8 +152,9 @@ pub(crate) struct Shell {
     status: Arc<Mutex<RealtimeClientStatus>>,
     status_subscribers: Vec<mpsc::UnboundedSender<RealtimeClientStatus>>,
     heartbeat_subscribers: Vec<mpsc::UnboundedSender<HeartbeatEvent>>,
-    /// The status of each channel created.
-    channels: HashMap<ChannelId, ChannelStatus>,
+    /// The live channels, which the client handles share: the status of
+    /// each goes there.
+    channels: Arc<Mutex<Registry>>,
     waiters: HashMap<WaiterId, oneshot::Sender<Outcome>>,
     /// The last socket id issued.
     last_socket: u64,
@@ -192,6 +185,7 @@ impl Shell {
         url: String,
         options: Options,
         status: Arc<Mutex<RealtimeClientStatus>>,
+        channels: Arc<Mutex<Registry>>,
     ) -> Self {
         Shell {
             machine: Machine::new(options),
@@ -202,7 +196,7 @@ impl Shell {
             status,
             status_subscribers: Vec::new(),
             heartbeat_subscribers: Vec::new(),
-            channels: HashMap::new(),
+            channels,
             waiters: HashMap::new(),
             last_socket: 0,
             connect_attempt: None,
@@ -278,14 +272,14 @@ impl Shell {
                 }
             }
             Input::Heartbeats(subscriber) => self.heartbeat_subscribers.push(subscriber),
-            Input::ChannelCreated { channel, status } => {
-                self.channels.insert(
-                    channel,
-                    ChannelStatus {
-                        current: status,
-                        subscribers: Vec::new(),
-                    },
-                );
+            Input::ChannelCreated(channel) => self.apply(Event::ChannelCreated(channel)),
+            Input::RemoveChannel {
+                channel,
+                waiter,
+                reply,
+            } => {
+                self.waiters.insert(waiter, reply);
+                self.apply(Event::RemoveChannel { channel, waiter });
             }
             Input::Subscribe {
                 channel,
@@ -307,21 +301,6 @@ impl Shell {
             } => {
                 self.waiters.insert(waiter, reply);
                 self.apply(Event::Unsubscribe { channel, waiter });
-            }
-            Input::ChannelStatusChanges {
-                channel,
-                subscriber,
-            } => {
-                if let Some(status) = self.channels.get_mut(&channel) {
-                    let current = status
-                        .current
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .clone();
-                    if subscriber.send(current).is_ok() {
-                        status.subscribers.push(subscriber);
-                    }
-                }
             }
             Input::Shutdown => self.shut_down(),
         }
@@ -398,18 +377,19 @@ impl Shell {
             Effect::PublishHeartbeat(event) => self
                 .heartbeat_subscribers
                 .retain(|subscriber| subscriber.send(event).is_ok()),
+            // A spent channel has no entry; its handles read `Unsubscribed`.
             Effect::PublishChannelStatus(channel, status) => {
-                if let Some(published) = self.channels.get_mut(&channel) {
-                    *published
-                        .current
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner) = status.clone();
-                    published
-                        .subscribers
-                        .retain(|subscriber| subscriber.send(status.clone()).is_ok());
-                }
+                self.registry().publish(channel, &status)
             }
+            // The server closed the channel, which spends it. After
+            // `remove_channel` the entry is already gone.
+            Effect::FinishChannel(channel) => self.registry().finish(channel),
         }
+    }
+
+    /// The registry of channels, locked.
+    fn registry(&self) -> MutexGuard<'_, Registry> {
+        self.channels.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The last status published.
@@ -754,8 +734,10 @@ mod tests {
                 heartbeat_interval: Duration::from_secs(25),
                 timeout: Duration::from_secs(10),
                 version: "realtime-rs/test".to_owned(),
+                disconnect_on_empty_channels_after: Duration::from_secs(50),
             },
             Arc::new(Mutex::new(RealtimeClientStatus::Disconnected(None))),
+            Arc::default(),
         )
     }
 

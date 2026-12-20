@@ -1,6 +1,6 @@
 //! The end of a join, as supabase-swift's `RealtimeCore+Leave.swift`:
-//! `unsubscribe`, the server's `phx_close` and `phx_error`, a socket that
-//! went away, and a disconnect.
+//! `unsubscribe`, `remove_channel`, the server's `phx_close` and
+//! `phx_error`, a socket that went away, and a disconnect.
 
 use serde_json::Map;
 
@@ -12,16 +12,51 @@ impl Machine {
     /// `phx_leave` and waits, bounded by the timeout, for the server's
     /// `phx_close`. Any other channel ends its join at once.
     pub(super) fn unsubscribe(&mut self, channel: ChannelId, waiter: WaiterId) -> Vec<Effect> {
-        self.leave(channel, Some(waiter))
+        self.leave(channel, Some(waiter), false)
+    }
+
+    /// Removes the channel: as [`Machine::unsubscribe`], but a subscribe in
+    /// flight fails with
+    /// [`ErrorKind::ChannelRemoved`](crate::ErrorKind::ChannelRemoved), and
+    /// a join in flight on an open socket leaves too. The channel is then
+    /// finished and dropped, once the leave ends or at once when no leave is
+    /// in flight.
+    pub(super) fn remove_channel(&mut self, channel: ChannelId, waiter: WaiterId) -> Vec<Effect> {
+        self.registered.remove(&channel);
+        let Some(record) = self.channels.get_mut(&channel) else {
+            let mut effects = vec![Effect::Resume(waiter, Outcome::Success)];
+            effects.extend(self.disconnect_if_no_channels());
+            return effects;
+        };
+        record.is_removing = true;
+        let mut effects = self.leave(channel, Some(waiter), true);
+        if !matches!(
+            self.channels.get(&channel).map(|record| &record.phase),
+            Some(Phase::Leaving { .. })
+        ) {
+            effects.extend(self.drop_channel(channel));
+            effects.extend(self.disconnect_if_no_channels());
+        }
+        effects
     }
 
     /// Leaves the channel for `waiter`, or for no caller when a join rolls
-    /// back.
-    fn leave(&mut self, channel: ChannelId, waiter: Option<WaiterId>) -> Vec<Effect> {
+    /// back. `removing` leaves for [`Machine::remove_channel`].
+    fn leave(
+        &mut self,
+        channel: ChannelId,
+        waiter: Option<WaiterId>,
+        removing: bool,
+    ) -> Vec<Effect> {
         let done: Vec<_> = waiter
             .map(|waiter| Effect::Resume(waiter, Outcome::Success))
             .into_iter()
             .collect();
+        let subscribers = if removing {
+            Outcome::Failure(RealtimeError::channel_removed())
+        } else {
+            Outcome::Cancelled
+        };
         let is_connected = self.is_connected();
         let Some(record) = self.channels.get_mut(&channel) else {
             return done;
@@ -41,23 +76,32 @@ impl Machine {
                 record
                     .subscribe_waiters
                     .drain(..)
-                    .map(|waiter| Effect::Resume(waiter, Outcome::Cancelled))
+                    .map(|waiter| Effect::Resume(waiter, subscribers.clone()))
                     .collect()
             }
-            Phase::Subscribed { join_ref } if is_connected => {
+            // A join in flight leaves only for `remove_channel`: the server
+            // has the join, so it answers the leave, and the channel must not
+            // outlive it.
+            Phase::Subscribed { join_ref } | Phase::Joining { ref_: join_ref, .. }
+                if is_connected
+                    && (removing || matches!(record.phase, Phase::Subscribed { .. })) =>
+            {
                 record.leave_waiters.extend(waiter);
+                let is_joining = matches!(record.phase, Phase::Joining { .. });
                 let wire_topic = record.wire_topic.clone();
                 let leave_ref = self.make_ref();
                 let mut effects = vec![Effect::Send(leave_message(
                     wire_topic, &join_ref, &leave_ref,
                 ))];
-                effects.extend(self.set_phase(
-                    channel,
-                    Phase::Leaving {
-                        join_ref,
-                        leave_ref: leave_ref.clone(),
-                    },
-                ));
+                let leaving = Phase::Leaving {
+                    join_ref,
+                    leave_ref: leave_ref.clone(),
+                };
+                if is_joining {
+                    effects.extend(self.end_join(channel, subscribers, leaving));
+                } else {
+                    effects.extend(self.set_phase(channel, leaving));
+                }
                 effects.push(Effect::Schedule(
                     TimerId::LeaveTimeout {
                         channel,
@@ -77,11 +121,40 @@ impl Machine {
                 let mut effects = join_ref
                     .map(|join_ref| self.send_leave(channel, &join_ref))
                     .unwrap_or_default();
-                effects.extend(self.end_join(channel, Outcome::Cancelled, Phase::Unsubscribed));
+                effects.extend(self.end_join(channel, subscribers, Phase::Unsubscribed));
                 effects.extend(done);
                 effects
             }
         }
+    }
+
+    /// Forgets the record of `channel` and finishes its streams.
+    fn drop_channel(&mut self, channel: ChannelId) -> Vec<Effect> {
+        self.channels.remove(&channel);
+        self.registered.remove(&channel);
+        vec![Effect::FinishChannel(channel)]
+    }
+
+    /// Once no channel is left, disconnects at once when
+    /// [`Options::disconnect_on_empty_channels_after`](super::Options::disconnect_on_empty_channels_after)
+    /// is zero, and schedules the disconnect otherwise. A channel the client
+    /// created and did not remove counts, even with no record.
+    fn disconnect_if_no_channels(&mut self) -> Vec<Effect> {
+        if !self.channels.is_empty() || !self.registered.is_empty() {
+            return Vec::new();
+        }
+        let after = self.options.disconnect_on_empty_channels_after;
+        if after.is_zero() {
+            return self.transition_connection(Event::DisconnectRequested {
+                code: None,
+                reason: None,
+            });
+        }
+        if let Connection::Disconnected(_) = self.connection {
+            return Vec::new();
+        }
+        self.idle_disconnect_pending = true;
+        vec![Effect::Schedule(TimerId::IdleDisconnect, after)]
     }
 
     /// Rolls back the join in flight once no subscribe caller waits for it,
@@ -97,7 +170,7 @@ impl Machine {
         match record.phase {
             Phase::WaitingForSocket { .. }
             | Phase::Joining { .. }
-            | Phase::WaitingToRetry { .. } => self.leave(channel, None),
+            | Phase::WaitingToRetry { .. } => self.leave(channel, None, false),
             Phase::Unsubscribed
             | Phase::Subscribed { .. }
             | Phase::Leaving { .. }
@@ -117,7 +190,8 @@ impl Machine {
 
     /// Ends the leave in flight: its callers return, and the channel is
     /// unsubscribed. A subscribe that came during the leave then joins
-    /// again. `cancel_timer` stops the leave timeout.
+    /// again; a removed channel is dropped instead. `cancel_timer` stops the
+    /// leave timeout.
     fn leave_ended(&mut self, channel: ChannelId, cancel_timer: bool) -> Vec<Effect> {
         let Some(record) = self.channels.get_mut(&channel) else {
             return Vec::new();
@@ -130,6 +204,7 @@ impl Machine {
             ref_: leave_ref.clone(),
         };
         let rejoins = !record.subscribe_waiters.is_empty();
+        let is_removing = record.is_removing;
         let mut effects: Vec<_> = record
             .leave_waiters
             .drain(..)
@@ -139,7 +214,10 @@ impl Machine {
         if cancel_timer {
             effects.push(Effect::Cancel(timer));
         }
-        if rejoins {
+        if is_removing {
+            effects.extend(self.drop_channel(channel));
+            effects.extend(self.disconnect_if_no_channels());
+        } else if rejoins {
             effects.extend(self.send_join(channel, 1));
         }
         effects
@@ -158,12 +236,24 @@ impl Machine {
     }
 
     /// Applies `phx_close` for the current join of its channel: a join in
-    /// flight fails, and a subscribed channel is unsubscribed.
+    /// flight fails, and a subscribed channel is unsubscribed. Unless it
+    /// answers a leave, it also finishes the channel and drops it, as
+    /// supabase-swift does.
     pub(super) fn receive_close(&mut self, message: &Message) -> Vec<Effect> {
-        match self.routed_channel(&message.topic, message.join_ref.as_deref()) {
-            Some(channel) => self.end_join_closed_by_server(channel),
-            None => Vec::new(),
+        let Some(channel) = self.routed_channel(&message.topic, message.join_ref.as_deref()) else {
+            return Vec::new();
+        };
+        let is_leaving = matches!(
+            self.channels.get(&channel).map(|record| &record.phase),
+            Some(Phase::Leaving { .. })
+        );
+        let mut effects = self.end_join_closed_by_server(channel);
+        // The answer to `phx_leave`: the channel stays, so it can subscribe
+        // again.
+        if !is_leaving {
+            effects.extend(self.drop_channel(channel));
         }
+        effects
     }
 
     /// Applies `phx_error` for the current join of its channel, as
@@ -310,7 +400,8 @@ impl Machine {
     /// Ends every join after `disconnect`. A subscribed channel, and a
     /// channel the client rejoins on its own, wait for the next socket, which
     /// joins them again, as supabase-js does. A subscribe in flight fails
-    /// instead of connecting again, and a leave is over.
+    /// instead of connecting again, a leave is over, and a removed channel
+    /// is dropped.
     pub(super) fn disconnect_channels(&mut self) -> Vec<Effect> {
         let channels: Vec<_> = self.channels.keys().copied().collect();
         let mut effects = Vec::new();
@@ -341,11 +432,15 @@ impl Machine {
                             .drain(..)
                             .map(|waiter| Effect::Resume(waiter, Outcome::Success)),
                     );
+                    let is_removing = record.is_removing;
                     effects.extend(self.end_join(
                         channel,
                         interrupted.clone(),
                         Phase::Unsubscribed,
                     ));
+                    if is_removing {
+                        effects.extend(self.drop_channel(channel));
+                    }
                 }
             }
         }

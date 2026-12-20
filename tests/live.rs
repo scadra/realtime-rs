@@ -1,6 +1,7 @@
-//! Connect, disconnect, status, heartbeats, subscribe and unsubscribe,
-//! through the public API, against a real Realtime server: the local stack
-//! of `supabase start`, as supabase-swift's `RealtimeIntegrationTests`.
+//! Connect, disconnect, status, heartbeats, subscribe, unsubscribe and
+//! channel removal, through the public API, against a real Realtime server:
+//! the local stack of `supabase start`, as supabase-swift's
+//! `RealtimeIntegrationTests`.
 //!
 //! The tests are ignored by default. To run them:
 //!
@@ -182,5 +183,21 @@ async fn unsubscribes_once_the_server_closes_the_channel() {
     timeout(WAIT, channel.subscribe()).await.unwrap().unwrap();
     timeout(WAIT, channel.unsubscribe()).await.unwrap();
     assert_eq!(channel.status(), RealtimeChannelStatus::Unsubscribed);
+    client.disconnect().await;
+}
+
+#[tokio::test]
+#[ignore = "needs supabase start"]
+async fn removes_a_subscribed_channel() {
+    let client = client(ANON_KEY);
+    let channel = client.channel("room:lobby");
+    timeout(WAIT, channel.subscribe()).await.unwrap().unwrap();
+    timeout(WAIT, client.remove_channel(&channel))
+        .await
+        .unwrap();
+    assert_eq!(
+        (client.channels().len(), channel.status()),
+        (0, RealtimeChannelStatus::Unsubscribed)
+    );
     client.disconnect().await;
 }

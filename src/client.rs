@@ -4,7 +4,7 @@ use std::{
     fmt,
     pin::Pin,
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
     task::{Context, Poll},
@@ -12,6 +12,7 @@ use std::{
 };
 
 use futures_core::Stream;
+use futures_util::future::join_all;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{
@@ -60,15 +61,91 @@ pub(crate) struct Inner {
     status: Arc<Mutex<RealtimeClientStatus>>,
     /// The last waiter id issued.
     last_waiter: AtomicU64,
-    /// The channels created, in creation order, and the last channel id
-    /// issued.
-    channels: Mutex<(Vec<RealtimeChannel>, u64)>,
+    /// The channels created and not removed, which the shell also reads.
+    pub(crate) channels: Arc<Mutex<Registry>>,
 }
 
 impl Inner {
     /// A new waiter id.
     pub(crate) fn next_waiter(&self) -> WaiterId {
         WaiterId(self.last_waiter.fetch_add(1, Ordering::Relaxed) + 1)
+    }
+
+    /// The registry of channels, locked.
+    pub(crate) fn registry(&self) -> MutexGuard<'_, Registry> {
+        self.channels.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Every channel a client created and did not remove, as supabase-swift's
+/// `channelStates`. A handle with no entry is spent: `remove_channel` or a
+/// server `phx_close` removed it.
+#[derive(Default)]
+pub(crate) struct Registry {
+    /// The live channels, in creation order.
+    entries: Vec<Registered>,
+    /// The last channel id issued.
+    last_id: u64,
+}
+
+/// A live channel and the subscribers of its status.
+struct Registered {
+    channel: RealtimeChannel,
+    subscribers: Vec<mpsc::UnboundedSender<RealtimeChannelStatus>>,
+}
+
+impl Registry {
+    /// Whether `channel` is live: created here and not removed.
+    pub(crate) fn contains(&self, channel: &RealtimeChannel) -> bool {
+        self.entries.iter().any(|entry| entry.channel.is(channel))
+    }
+
+    /// Adds `subscriber` to the status of `channel` and sends it the current
+    /// status. A spent channel drops it, which ends its stream.
+    pub(crate) fn subscribe(
+        &mut self,
+        channel: &RealtimeChannel,
+        subscriber: mpsc::UnboundedSender<RealtimeChannelStatus>,
+    ) {
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.channel.is(channel))
+        {
+            if subscriber.send(entry.channel.status()).is_ok() {
+                entry.subscribers.push(subscriber);
+            }
+        }
+    }
+
+    /// Publishes `status` for the live channel `id`. A spent channel keeps
+    /// reading [`RealtimeChannelStatus::Unsubscribed`].
+    pub(crate) fn publish(&mut self, id: ChannelId, status: &RealtimeChannelStatus) {
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.channel.id() == id)
+        {
+            entry.channel.set_status(status.clone());
+            entry
+                .subscribers
+                .retain(|subscriber| subscriber.send(status.clone()).is_ok());
+        }
+    }
+
+    /// Spends the channel `id`: its status reads
+    /// [`RealtimeChannelStatus::Unsubscribed`], and its streams end.
+    pub(crate) fn finish(&mut self, id: ChannelId) {
+        if let Some(index) = self
+            .entries
+            .iter()
+            .position(|entry| entry.channel.id() == id)
+        {
+            self.entries
+                .remove(index)
+                .channel
+                .set_status(RealtimeChannelStatus::Unsubscribed);
+        }
     }
 }
 
@@ -96,6 +173,8 @@ impl RealtimeClient {
             api_key: api_key.into(),
             transport: None,
             heartbeat_interval: RealtimeClientBuilder::DEFAULT_HEARTBEAT_INTERVAL,
+            disconnect_on_empty_channels_after:
+                RealtimeClientBuilder::DEFAULT_DISCONNECT_ON_EMPTY_CHANNELS_AFTER,
         }
     }
 
@@ -166,43 +245,97 @@ impl RealtimeClient {
         let waiter = self.inner.next_waiter();
         let (reply, outcome) = oneshot::channel();
         let _ = self.inner.inbox.send(Input::Connect { waiter, reply });
-        let mut guard = WaitGuard {
-            inbox: &self.inner.inbox,
-            waiter: Some(waiter),
-        };
-        let outcome = outcome.await;
-        guard.waiter = None;
-        match outcome {
-            Ok(Outcome::Success) => Ok(()),
-            Ok(Outcome::Failure(error)) => Err(error),
-            Ok(Outcome::Cancelled) | Err(_) => Err(RealtimeError::cancelled()),
+        match wait(&self.inner.inbox, waiter, outcome).await {
+            Some(Outcome::Success) => Ok(()),
+            Some(Outcome::Failure(error)) => Err(error),
+            Some(Outcome::Cancelled) | None => Err(RealtimeError::cancelled()),
         }
     }
 
-    /// The channel of `topic`, such as `"room:lobby"`: the one this client
-    /// created for it before, or a new one that has not joined. It does not
+    /// The channel of `topic`, such as `"room:lobby"`: the live one this
+    /// client created for it, or a new one that has not joined. It does not
     /// subscribe: call [`RealtimeChannel::subscribe`].
     pub fn channel(&self, topic: impl Into<String>) -> RealtimeChannel {
         let topic = topic.into();
-        let mut channels = self
-            .inner
-            .channels
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let (created, last_id) = &mut *channels;
-        if let Some(channel) = created.iter().find(|channel| channel.topic() == topic) {
-            return channel.clone();
+        let mut registry = self.inner.registry();
+        if let Some(entry) = registry
+            .entries
+            .iter()
+            .find(|entry| entry.channel.topic() == topic)
+        {
+            return entry.channel.clone();
         }
-        *last_id += 1;
-        let id = ChannelId(*last_id);
-        let status = Arc::new(Mutex::new(RealtimeChannelStatus::Unsubscribed));
-        let _ = self.inner.inbox.send(Input::ChannelCreated {
-            channel: id,
-            status: Arc::clone(&status),
+        registry.last_id += 1;
+        let id = ChannelId(registry.last_id);
+        let channel = RealtimeChannel::new(id, topic, Arc::downgrade(&self.inner));
+        registry.entries.push(Registered {
+            channel: channel.clone(),
+            subscribers: Vec::new(),
         });
-        let channel = RealtimeChannel::new(id, topic, status, Arc::downgrade(&self.inner));
-        created.push(channel.clone());
+        let _ = self.inner.inbox.send(Input::ChannelCreated(id));
         channel
+    }
+
+    /// Every channel this client created and did not remove, in creation
+    /// order.
+    ///
+    /// [`RealtimeClient::channel`] adds a channel.
+    /// [`RealtimeClient::remove_channel`],
+    /// [`RealtimeClient::remove_all_channels`], and a server that closes the
+    /// channel remove it.
+    pub fn channels(&self) -> Vec<RealtimeChannel> {
+        self.inner
+            .registry()
+            .entries
+            .iter()
+            .map(|entry| entry.channel.clone())
+            .collect()
+    }
+
+    /// Unsubscribes from and removes `channel`, ending every stream of its
+    /// status.
+    ///
+    /// The channel is removed before the call first waits: its status reads
+    /// [`RealtimeChannelStatus::Unsubscribed`], its status streams end, and
+    /// [`RealtimeChannel::subscribe`] fails with
+    /// [`ErrorKind::ChannelRemoved`]. A subscribe in flight fails the same
+    /// way. A subscribed or joining channel then leaves the topic, and the
+    /// call returns once the leave ends, within 10 seconds. A new channel
+    /// of the topic, from [`RealtimeClient::channel`], can subscribe
+    /// meanwhile.
+    ///
+    /// Once no channel is left, the client disconnects after
+    /// [`RealtimeClientBuilder::disconnect_on_empty_channels_after`], unless
+    /// a channel subscribes before.
+    ///
+    /// A channel that is already removed, or that another client created,
+    /// returns at once.
+    pub async fn remove_channel(&self, channel: &RealtimeChannel) {
+        let waiter = self.inner.next_waiter();
+        let (reply, outcome) = oneshot::channel();
+        {
+            let mut registry = self.inner.registry();
+            if !registry.contains(channel) {
+                return;
+            }
+            registry.finish(channel.id());
+            // Sent under the lock, so no call that saw the channel live
+            // reaches the shell after the removal.
+            let _ = self.inner.inbox.send(Input::RemoveChannel {
+                channel: channel.id(),
+                waiter,
+                reply,
+            });
+        }
+        wait(&self.inner.inbox, waiter, outcome).await;
+    }
+
+    /// Unsubscribes from and removes every channel, as
+    /// [`RealtimeClient::remove_channel`] does, then disconnects at once.
+    pub async fn remove_all_channels(&self) {
+        let channels = self.channels();
+        join_all(channels.iter().map(|channel| self.remove_channel(channel))).await;
+        self.disconnect().await;
     }
 
     /// Closes the WebSocket connection with a normal closure, and returns
@@ -237,6 +370,22 @@ impl fmt::Debug for RealtimeClient {
     }
 }
 
+/// Waits for the outcome of `waiter`, and tells the shell when the future is
+/// dropped before it comes. `None` once the shell is gone.
+pub(crate) async fn wait(
+    inbox: &mpsc::UnboundedSender<Input>,
+    waiter: WaiterId,
+    outcome: oneshot::Receiver<Outcome>,
+) -> Option<Outcome> {
+    let mut guard = WaitGuard {
+        inbox,
+        waiter: Some(waiter),
+    };
+    let outcome = outcome.await;
+    guard.waiter = None;
+    outcome.ok()
+}
+
 /// Tells the shell that a caller stopped waiting, when its future is dropped
 /// before the outcome.
 pub(crate) struct WaitGuard<'a> {
@@ -265,9 +414,15 @@ pub struct RealtimeClientBuilder {
     api_key: String,
     transport: Option<Arc<dyn WebSocketTransport>>,
     heartbeat_interval: Duration,
+    disconnect_on_empty_channels_after: Duration,
 }
 
 impl RealtimeClientBuilder {
+    /// How long the socket stays open once no channel is left, unless
+    /// [`RealtimeClientBuilder::disconnect_on_empty_channels_after`] sets
+    /// another: two default heartbeat intervals, as in supabase-swift.
+    pub const DEFAULT_DISCONNECT_ON_EMPTY_CHANNELS_AFTER: Duration = Duration::from_secs(50);
+
     /// The time between heartbeats unless
     /// [`RealtimeClientBuilder::heartbeat_interval`] sets another, as in
     /// supabase-swift.
@@ -283,6 +438,19 @@ impl RealtimeClientBuilder {
     /// 24.8 days, waits that long, the most that `setTimeout` takes.
     pub fn heartbeat_interval(mut self, interval: Duration) -> Self {
         self.heartbeat_interval = interval;
+        self
+    }
+
+    /// Sets how long the client keeps the socket open once
+    /// [`RealtimeClient::remove_channel`] removed the last channel: 50
+    /// seconds by default. A channel that subscribes within this time
+    /// reuses the socket and stops the disconnect. Zero disconnects at once.
+    ///
+    /// A channel created and not removed counts, even if it never
+    /// subscribed. On wasm32 a wait over `i32::MAX` milliseconds waits
+    /// that long, as [`RealtimeClientBuilder::heartbeat_interval`] does.
+    pub fn disconnect_on_empty_channels_after(mut self, after: Duration) -> Self {
+        self.disconnect_on_empty_channels_after = after;
         self
     }
 
@@ -321,15 +489,24 @@ impl RealtimeClientBuilder {
             heartbeat_interval: self.heartbeat_interval,
             timeout: JOIN_TIMEOUT,
             version: CLIENT_INFO.to_owned(),
+            disconnect_on_empty_channels_after: self.disconnect_on_empty_channels_after,
         };
-        let shell = Shell::new(inbox.clone(), transport, url, options, Arc::clone(&status));
+        let channels = Arc::new(Mutex::new(Registry::default()));
+        let shell = Shell::new(
+            inbox.clone(),
+            transport,
+            url,
+            options,
+            Arc::clone(&status),
+            Arc::clone(&channels),
+        );
         shell::spawn(shell.run(inputs));
         Ok(RealtimeClient {
             inner: Arc::new(Inner {
                 inbox,
                 status,
                 last_waiter: AtomicU64::new(0),
-                channels: Mutex::new((Vec::new(), 0)),
+                channels,
             }),
         })
     }
@@ -341,6 +518,10 @@ impl fmt::Debug for RealtimeClientBuilder {
             .field("url", &self.url)
             .field("custom_transport", &self.transport.is_some())
             .field("heartbeat_interval", &self.heartbeat_interval)
+            .field(
+                "disconnect_on_empty_channels_after",
+                &self.disconnect_on_empty_channels_after,
+            )
             .finish_non_exhaustive()
     }
 }

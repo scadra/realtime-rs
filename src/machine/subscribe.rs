@@ -56,12 +56,23 @@ impl Machine {
         topic: &str,
         waiter: WaiterId,
     ) -> Vec<Effect> {
+        if !self.registered.contains(&channel) {
+            return vec![Effect::Resume(
+                waiter,
+                Outcome::Failure(RealtimeError::channel_removed()),
+            )];
+        }
+        let mut effects = Vec::new();
+        if self.idle_disconnect_pending {
+            self.idle_disconnect_pending = false;
+            effects.push(Effect::Cancel(TimerId::IdleDisconnect));
+        }
         let is_stopped = self.is_stopped();
         let record = self
             .channels
             .entry(channel)
             .or_insert_with(|| ChannelRecord::new(topic));
-        match record.phase {
+        effects.extend(match record.phase {
             Phase::Subscribed { .. } => vec![Effect::Resume(waiter, Outcome::Success)],
             Phase::Unsubscribed | Phase::Failed(_) => {
                 record.subscribe_waiters.push(waiter);
@@ -83,7 +94,8 @@ impl Machine {
                 record.subscribe_waiters.push(waiter);
                 Vec::new()
             }
-        }
+        });
+        effects
     }
 
     /// Starts join attempt `attempt` of `channel`: sends `phx_join` on a

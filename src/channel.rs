@@ -13,7 +13,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::{
     RealtimeChannelStatus, RealtimeError, Result,
-    client::{Inner, WaitGuard},
+    client::{Inner, wait},
     machine::{ChannelId, Outcome, WaiterId},
     shell::Input,
 };
@@ -47,28 +47,42 @@ struct ChannelInner {
     id: ChannelId,
     /// The topic, without the `realtime:` prefix.
     topic: String,
-    /// The last status the shell published for the channel.
-    status: Arc<Mutex<RealtimeChannelStatus>>,
+    /// The last status the shell published for the channel, or
+    /// [`RealtimeChannelStatus::Unsubscribed`] once it is spent.
+    status: Mutex<RealtimeChannelStatus>,
     client: Weak<Inner>,
 }
 
 impl RealtimeChannel {
-    /// A channel of `topic`, with the id `id`, whose status the shell
-    /// publishes to `status`.
-    pub(crate) fn new(
-        id: ChannelId,
-        topic: String,
-        status: Arc<Mutex<RealtimeChannelStatus>>,
-        client: Weak<Inner>,
-    ) -> Self {
+    /// An unsubscribed channel of `topic`, with the id `id`.
+    pub(crate) fn new(id: ChannelId, topic: String, client: Weak<Inner>) -> Self {
         RealtimeChannel {
             inner: Arc::new(ChannelInner {
                 id,
                 topic,
-                status,
+                status: Mutex::new(RealtimeChannelStatus::Unsubscribed),
                 client,
             }),
         }
+    }
+
+    /// The id the shell and the machine know the channel by.
+    pub(crate) fn id(&self) -> ChannelId {
+        self.inner.id
+    }
+
+    /// Whether `other` is a handle to this channel.
+    pub(crate) fn is(&self, other: &RealtimeChannel) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
+    /// Sets the status that every handle reads.
+    pub(crate) fn set_status(&self, status: RealtimeChannelStatus) {
+        *self
+            .inner
+            .status
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = status;
     }
 
     /// The topic, such as `"room:lobby"`.
@@ -76,7 +90,9 @@ impl RealtimeChannel {
         &self.inner.topic
     }
 
-    /// The last status of the channel.
+    /// The last status of the channel. A channel that
+    /// [`RealtimeClient::remove_channel`](crate::RealtimeClient::remove_channel)
+    /// or the server removed reads [`RealtimeChannelStatus::Unsubscribed`].
     pub fn status(&self) -> RealtimeChannelStatus {
         self.inner
             .status
@@ -86,14 +102,12 @@ impl RealtimeChannel {
     }
 
     /// Every status of the channel from now: the current one first, then
-    /// each change, in order. The stream ends once the client is gone.
+    /// each change, in order. The stream ends once the channel is removed or
+    /// the client is gone, and at once on a removed channel.
     pub fn status_changes(&self) -> ChannelStatusChanges {
         let (subscriber, changes) = mpsc::unbounded_channel();
         if let Some(client) = self.inner.client.upgrade() {
-            let _ = client.inbox.send(Input::ChannelStatusChanges {
-                channel: self.inner.id,
-                subscriber,
-            });
+            client.registry().subscribe(self, subscriber);
         }
         ChannelStatusChanges { changes }
     }
@@ -117,9 +131,12 @@ impl RealtimeChannel {
     /// when the server closes the channel during the join; and with
     /// [`ErrorKind::NotConnected`](crate::ErrorKind::NotConnected) when
     /// [`RealtimeClient::disconnect`](crate::RealtimeClient::disconnect)
-    /// interrupts it or the client is gone; and with
+    /// interrupts it or the client is gone; with
     /// [`ErrorKind::Cancelled`](crate::ErrorKind::Cancelled) when
-    /// [`RealtimeChannel::unsubscribe`] stops it.
+    /// [`RealtimeChannel::unsubscribe`] stops it; and with
+    /// [`ErrorKind::ChannelRemoved`](crate::ErrorKind::ChannelRemoved) when
+    /// [`RealtimeClient::remove_channel`](crate::RealtimeClient::remove_channel)
+    /// or the server removed the channel.
     ///
     /// Dropping the future of the last call of a join that is in flight
     /// stops the join, as [`RealtimeChannel::unsubscribe`] does. A rejoin
@@ -149,8 +166,9 @@ impl RealtimeChannel {
     /// A subscribed channel sends `phx_leave` and waits for the server to
     /// close the channel, for at most 10 seconds. Any other channel leaves
     /// at once. The channel stays usable: [`RealtimeChannel::subscribe`]
-    /// joins again. Dropping the future stops the wait, not the leave. Once
-    /// the client is gone, the call returns at once.
+    /// joins again. Dropping the future stops the wait, not the leave. On a
+    /// removed channel, or once the client is gone, the call returns at
+    /// once.
     pub async fn unsubscribe(&self) {
         self.wait_for(|waiter, reply| Input::Unsubscribe {
             channel: self.inner.id,
@@ -161,26 +179,30 @@ impl RealtimeChannel {
     }
 
     /// Sends the shell the input that `input` makes for a new waiter, and
-    /// waits for its outcome. `None` once the client is gone.
+    /// waits for its outcome. A removed channel fails with
+    /// [`ErrorKind::ChannelRemoved`](crate::ErrorKind::ChannelRemoved).
+    /// `None` once the client is gone.
     async fn wait_for<F>(&self, input: F) -> Option<Outcome>
     where
         F: FnOnce(WaiterId, oneshot::Sender<Outcome>) -> Input,
     {
         let client = self.inner.client.upgrade()?;
         let waiter = client.next_waiter();
+        let (reply, outcome) = oneshot::channel();
+        {
+            let registry = client.registry();
+            if !registry.contains(self) {
+                return Some(Outcome::Failure(RealtimeError::channel_removed()));
+            }
+            // Sent under the lock, so a removal that comes after the check
+            // reaches the shell after this call.
+            let _ = client.inbox.send(input(waiter, reply));
+        }
         // The call holds the inbox, not the client: a dropped client still
         // shuts its task down, and the call then ends.
         let inbox = client.inbox.clone();
         drop(client);
-        let (reply, outcome) = oneshot::channel();
-        let _ = inbox.send(input(waiter, reply));
-        let mut guard = WaitGuard {
-            inbox: &inbox,
-            waiter: Some(waiter),
-        };
-        let outcome = outcome.await;
-        guard.waiter = None;
-        outcome.ok()
+        wait(&inbox, waiter, outcome).await
     }
 }
 
@@ -201,7 +223,8 @@ pub struct ChannelStatusChanges {
 }
 
 impl ChannelStatusChanges {
-    /// The next status, or `None` once the client is gone.
+    /// The next status, or `None` once the channel is removed or the client
+    /// is gone.
     pub async fn next(&mut self) -> Option<RealtimeChannelStatus> {
         self.changes.recv().await
     }
