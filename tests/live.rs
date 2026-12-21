@@ -1,5 +1,5 @@
 //! Connect, disconnect, status, heartbeats, subscribe, unsubscribe, channel
-//! removal and the access token, through the public API, against a real
+//! removal, the access token and broadcasts, through the public API, against a real
 //! Realtime server: the local stack of `supabase start`, as supabase-swift's
 //! `RealtimeIntegrationTests`.
 //!
@@ -18,9 +18,10 @@ mod common;
 use std::time::Duration;
 
 use common::WAIT;
+use serde_json::json;
 use supabase_realtime::{
-    ErrorKind, HeartbeatEvent, RealtimeChannelStatus, RealtimeClient, RealtimeClientStatus,
-    RealtimeServerLogLevel, StatusChanges,
+    BroadcastPayload, ErrorKind, HeartbeatEvent, RealtimeChannel, RealtimeChannelStatus,
+    RealtimeClient, RealtimeClientStatus, RealtimeServerLogLevel, StatusChanges,
 };
 use tokio::time::timeout;
 
@@ -263,4 +264,62 @@ async fn subscribes_with_a_server_log_level() {
     timeout(WAIT, channel.subscribe()).await.unwrap().unwrap();
     assert_eq!(channel.status(), RealtimeChannelStatus::Subscribed);
     client.disconnect().await;
+}
+
+/// Two clients subscribed to `topic`: the sender, and the receiver with a
+/// stream of every broadcast.
+async fn sender_and_receiver(
+    topic: &str,
+) -> (
+    RealtimeClient,
+    RealtimeChannel,
+    RealtimeClient,
+    supabase_realtime::Broadcasts,
+) {
+    let (sender, receiver) = (client(ANON_KEY), client(ANON_KEY));
+    let (sending, receiving) = (sender.channel(topic), receiver.channel(topic));
+    let messages = receiving.broadcasts("*");
+    let (sent_join, received_join) = tokio::join!(
+        timeout(WAIT, sending.subscribe()),
+        timeout(WAIT, receiving.subscribe())
+    );
+    sent_join.unwrap().unwrap();
+    received_join.unwrap().unwrap();
+    (sender, sending, receiver, messages)
+}
+
+#[tokio::test]
+#[ignore = "needs supabase start"]
+async fn delivers_a_broadcast_to_another_client() {
+    let (sender, sending, receiver, mut messages) =
+        sender_and_receiver("room:broadcast-json").await;
+    sending.broadcast("cursor", &json!({"x": 1})).await.unwrap();
+    let message = timeout(WAIT, messages.next()).await.unwrap().unwrap();
+    assert_eq!(
+        (message.event(), message.payload()),
+        ("cursor", &BroadcastPayload::Json(json!({"x": 1})))
+    );
+    sender.disconnect().await;
+    receiver.disconnect().await;
+}
+
+#[tokio::test]
+#[ignore = "needs supabase start"]
+async fn delivers_a_broadcast_of_raw_bytes_to_another_client() {
+    let (sender, sending, receiver, mut messages) =
+        sender_and_receiver("room:broadcast-bytes").await;
+    sending
+        .broadcast_bytes("frame", vec![0xDE, 0xAD, 0xBE, 0xEF])
+        .await
+        .unwrap();
+    let message = timeout(WAIT, messages.next()).await.unwrap().unwrap();
+    assert_eq!(
+        (message.event(), message.payload()),
+        (
+            "frame",
+            &BroadcastPayload::Binary(vec![0xDE, 0xAD, 0xBE, 0xEF])
+        )
+    );
+    sender.disconnect().await;
+    receiver.disconnect().await;
 }

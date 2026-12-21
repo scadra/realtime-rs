@@ -1,5 +1,5 @@
-//! Connect, disconnect, heartbeats, subscribe, unsubscribe, channel removal
-//! and the access token through the public API on wasm32, over the default
+//! Connect, disconnect, heartbeats, subscribe, unsubscribe, channel removal,
+//! the access token and broadcasts through the public API on wasm32, over the default
 //! transport, against the local stack of `supabase start`. They run in Node
 //! and in a headless browser.
 //!
@@ -18,9 +18,10 @@ use std::{future::Future, pin::pin, time::Duration};
 
 use futures_util::future::{Either, select};
 use gloo_timers::future::TimeoutFuture;
+use serde_json::json;
 use supabase_realtime::{
-    ErrorKind, HeartbeatEvent, RealtimeChannelStatus, RealtimeClient, RealtimeClientStatus,
-    RealtimeServerLogLevel, StatusChanges,
+    BroadcastPayload, ErrorKind, HeartbeatEvent, RealtimeChannelStatus, RealtimeClient,
+    RealtimeClientStatus, RealtimeServerLogLevel, StatusChanges,
 };
 use wasm_bindgen_test::wasm_bindgen_test as test;
 
@@ -213,4 +214,30 @@ async fn subscribes_with_a_server_log_level() {
     within_wait(channel.subscribe()).await.unwrap();
     assert_eq!(channel.status(), RealtimeChannelStatus::Subscribed);
     within_wait(client.disconnect()).await;
+}
+
+#[test]
+#[ignore = "needs supabase start"]
+async fn delivers_a_broadcast_to_another_client() {
+    let (sender, receiver) = (client(ANON_KEY), client(ANON_KEY));
+    let topic = "room:web-broadcast";
+    let (sending, receiving) = (sender.channel(topic), receiver.channel(topic));
+    let mut messages = receiving.broadcasts("*");
+    let (sent_join, received_join) = futures_util::future::join(
+        within_wait(sending.subscribe()),
+        within_wait(receiving.subscribe()),
+    )
+    .await;
+    sent_join.unwrap();
+    received_join.unwrap();
+    within_wait(sending.broadcast("cursor", &json!({"x": 1})))
+        .await
+        .unwrap();
+    let message = within_wait(messages.next()).await.unwrap();
+    assert_eq!(
+        (message.event(), message.payload()),
+        ("cursor", &BroadcastPayload::Json(json!({"x": 1})))
+    );
+    within_wait(sender.disconnect()).await;
+    within_wait(receiver.disconnect()).await;
 }
