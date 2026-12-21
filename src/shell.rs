@@ -747,10 +747,14 @@ async fn read(socket: SocketId, mut events: Events, inbox: mpsc::UnboundedSender
                     Err(_) => tracing::error!("Failed to decode text frame"),
                 }
             }
-            // A binary frame that does not decode is dropped.
+            // A binary frame that does not decode is dropped. Its error is
+            // not logged: it quotes the frame, which the server wrote.
             Some(WebSocketEvent::Frame(WebSocketFrame::Binary(data))) => {
-                if let Ok(broadcast) = protocol::decode_binary(&data) {
-                    let _ = inbox.send(Input::BinaryBroadcastReceived { socket, broadcast });
+                match protocol::decode_binary(&data) {
+                    Ok(broadcast) => {
+                        let _ = inbox.send(Input::BinaryBroadcastReceived { socket, broadcast });
+                    }
+                    Err(_) => tracing::error!("Failed to decode binary frame"),
                 }
             }
             Some(WebSocketEvent::Closed { code, reason }) => break (code, reason),

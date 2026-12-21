@@ -575,3 +575,23 @@ async fn logs_a_text_frame_that_does_not_decode() {
     let logs = logs.text();
     assert!(logs.contains("ERROR Failed to decode text frame"), "{logs}");
 }
+
+#[tokio::test]
+async fn logs_a_binary_frame_that_does_not_decode() {
+    let logs = Logs::capture();
+    let server = Server::start().await;
+    let client = client(&server);
+    let (connected, (mut socket, _)) = tokio::join!(client.connect(), server.accept());
+    connected.unwrap();
+    let mut changes = client.status_changes();
+    socket.send(Message::binary(vec![4, 1])).await.unwrap();
+    socket.close(None).await.unwrap();
+    // The client reads frames in order, so once it saw the close it read
+    // the frame before it.
+    while timeout(WAIT, changes.next()).await.unwrap() == Some(RealtimeClientStatus::Connected) {}
+    let logs = logs.text();
+    assert!(
+        logs.contains("ERROR Failed to decode binary frame"),
+        "{logs}"
+    );
+}
