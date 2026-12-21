@@ -15,6 +15,9 @@ use serde_json::{Map, Value};
 
 use super::{DecodeError, EncodeError};
 
+/// The most bytes of a header field: its length is one byte.
+pub(crate) const MAX_HEADER_FIELD_BYTES: usize = u8::MAX as usize;
+
 /// The kind byte of a broadcast the client pushes.
 const USER_BROADCAST_PUSH: u8 = 3;
 
@@ -66,8 +69,7 @@ pub(crate) fn encode_broadcast_push(
     for (length, field) in lengths.iter_mut().zip(fields) {
         *length = u8::try_from(field.len()).map_err(|_| {
             EncodeError(format!(
-                "Binary frame header fields must not exceed {} bytes each.",
-                u8::MAX
+                "Binary frame header fields must not exceed {MAX_HEADER_FIELD_BYTES} bytes each."
             ))
         })?;
     }

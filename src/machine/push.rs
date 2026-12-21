@@ -4,12 +4,14 @@
 use super::{ChannelId, Effect, Machine, Outcome, Phase, WaiterId};
 use serde_json::{Map, Value};
 
-use crate::RealtimeError;
+use crate::{RealtimeError, protocol::MAX_HEADER_FIELD_BYTES};
 
 impl Machine {
     /// Sends a broadcast on `channel` as a binary frame. The waiter returns
     /// once the frame is queued. Only a subscribed channel on an open socket
     /// sends; otherwise the waiter fails, and nothing is kept to send later.
+    /// On a subscribed channel, an event or wire topic over 255 bytes fails
+    /// the waiter as an invalid request, and nothing is sent.
     pub(super) fn broadcast(
         &mut self,
         channel: ChannelId,
@@ -27,6 +29,12 @@ impl Machine {
                 Outcome::Failure(RealtimeError::not_subscribed()),
             )];
         };
+        if event.len() > MAX_HEADER_FIELD_BYTES || topic.len() > MAX_HEADER_FIELD_BYTES {
+            return vec![Effect::Resume(
+                waiter,
+                Outcome::Failure(RealtimeError::broadcast_field_too_long()),
+            )];
+        }
         let ref_ = self.make_ref();
         vec![
             Effect::SendBroadcast {

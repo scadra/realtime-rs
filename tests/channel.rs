@@ -809,3 +809,35 @@ async fn fails_a_broadcast_whose_payload_does_not_serialize_with_the_serde_error
         (ErrorKind::InvalidRequest, true)
     );
 }
+
+#[tokio::test]
+async fn fails_a_broadcast_on_a_topic_over_255_bytes_with_its_prefix() {
+    let server = Server::start().await;
+    let client = client(&server);
+    // With `realtime:`, 9 bytes, the wire topic is 256 bytes.
+    let topic = "x".repeat(247);
+    let channel = client.channel(topic.as_str());
+    let joined = async {
+        let (mut socket, _) = server.accept().await;
+        let join = read_text(&mut socket).await;
+        let reply = json!([
+            join[0],
+            join[1],
+            join[2],
+            "phx_reply",
+            {"status": "ok", "response": {}}
+        ]);
+        socket.send(Message::text(reply.to_string())).await.unwrap();
+        socket
+    };
+    let (subscribed, _socket) = tokio::join!(channel.subscribe(), joined);
+    subscribed.unwrap();
+    let error = channel.broadcast("cursor", &json!({})).await.unwrap_err();
+    assert_eq!(
+        (error.kind(), error.message()),
+        (
+            ErrorKind::InvalidRequest,
+            "a broadcast event and the channel topic with its `realtime:` prefix must each be at most 255 UTF-8 bytes"
+        )
+    );
+}

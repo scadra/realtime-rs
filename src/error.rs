@@ -2,6 +2,8 @@
 
 use std::{error, fmt, sync::Arc};
 
+use crate::protocol::MAX_HEADER_FIELD_BYTES;
+
 /// The result of a fallible call in this crate.
 pub type Result<T, E = RealtimeError> = std::result::Result<T, E>;
 
@@ -297,6 +299,17 @@ impl RealtimeError {
         RealtimeError::new(
             ErrorKind::InvalidRequest,
             "the payload does not encode as a JSON object",
+        )
+    }
+
+    /// The error of a broadcast whose event or wire topic does not fit the
+    /// one-byte length of a binary frame's header field.
+    pub(crate) fn broadcast_field_too_long() -> Self {
+        RealtimeError::new(
+            ErrorKind::InvalidRequest,
+            format!(
+                "a broadcast event and the channel topic with its `realtime:` prefix must each be at most {MAX_HEADER_FIELD_BYTES} UTF-8 bytes"
+            ),
         )
     }
 

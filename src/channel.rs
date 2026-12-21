@@ -153,7 +153,9 @@ impl RealtimeChannel {
     /// [`ErrorKind::NotSubscribed`](crate::ErrorKind::NotSubscribed)
     /// otherwise, and nothing is kept to send later; with
     /// [`ErrorKind::InvalidRequest`](crate::ErrorKind::InvalidRequest) when
-    /// `payload` does not serialize as a JSON object; and with
+    /// `payload` does not serialize as a JSON object, or when `event`, or
+    /// the topic with its `realtime:` prefix, is over 255 UTF-8 bytes, which
+    /// a binary frame cannot hold; and with
     /// [`ErrorKind::ChannelRemoved`](crate::ErrorKind::ChannelRemoved) on a
     /// removed channel; and with
     /// [`ErrorKind::NotConnected`](crate::ErrorKind::NotConnected) once the

@@ -14,9 +14,15 @@ use wasm_bindgen_test::wasm_bindgen_test as test;
 /// A call of `broadcast` of `cursor` with an empty payload on `channel`,
 /// for `waiter`.
 fn broadcast(channel: ChannelId, waiter: WaiterId) -> Event {
+    broadcast_of("cursor", channel, waiter)
+}
+
+/// A call of `broadcast` of `event` with an empty payload on `channel`, for
+/// `waiter`.
+fn broadcast_of(event: &str, channel: ChannelId, waiter: WaiterId) -> Event {
     Event::Broadcast {
         channel,
-        event: "cursor".to_owned(),
+        event: event.to_owned(),
         payload: Map::new(),
         waiter,
     }
@@ -87,5 +93,113 @@ fn fails_a_broadcast_on_a_channel_that_left_subscribed_when_the_socket_dropped()
     assert_eq!(
         harness.handle(broadcast(CHANNEL, WaiterId(3))),
         [not_subscribed(WaiterId(3))]
+    );
+}
+
+#[test]
+fn sends_a_broadcast_whose_event_is_255_bytes() {
+    let mut harness = Harness::subscribed(SocketId(1));
+    let event = "x".repeat(255);
+    assert_eq!(
+        harness.handle(broadcast_of(&event, CHANNEL, WaiterId(3))),
+        [
+            Effect::SendBroadcast {
+                join_ref: "1".to_owned(),
+                ref_: "2".to_owned(),
+                topic: WIRE_TOPIC.to_owned(),
+                event,
+                payload: Map::new(),
+            },
+            Effect::Resume(WaiterId(3), Outcome::Success),
+        ]
+    );
+}
+
+#[test]
+fn fails_a_broadcast_whose_event_is_over_255_bytes_and_sends_nothing() {
+    let mut harness = Harness::subscribed(SocketId(1));
+    // 128 characters of two bytes each: 256 bytes.
+    let event = "é".repeat(128);
+    assert_eq!(
+        harness.handle(broadcast_of(&event, CHANNEL, WaiterId(3))),
+        [Effect::Resume(
+            WaiterId(3),
+            Outcome::Failure(RealtimeError::broadcast_field_too_long())
+        )]
+    );
+}
+
+#[test]
+fn fails_a_broadcast_on_a_channel_that_is_not_subscribed_before_checking_its_event() {
+    let mut harness = Harness::connected(SocketId(1));
+    assert_eq!(
+        harness.handle(broadcast_of(&"x".repeat(256), CHANNEL, WaiterId(3))),
+        [not_subscribed(WaiterId(3))]
+    );
+}
+
+#[test]
+fn keeps_the_ref_of_a_refused_broadcast_for_the_next() {
+    let mut harness = Harness::subscribed(SocketId(1));
+    harness.handle(broadcast_of(&"x".repeat(256), CHANNEL, WaiterId(3)));
+    assert_eq!(
+        harness.handle(broadcast(CHANNEL, WaiterId(4))),
+        [send("2"), Effect::Resume(WaiterId(4), Outcome::Success)]
+    );
+}
+
+/// A machine connected on socket 1 whose channel 2 of `topic` joined with
+/// ref `"1"`.
+fn subscribed_to(topic: &str) -> Harness {
+    let mut harness = Harness::connected(SocketId(1));
+    harness.handle(Event::ChannelCreated(ChannelId(2)));
+    harness.handle(Event::Subscribe {
+        channel: ChannelId(2),
+        topic: topic.to_owned(),
+        waiter: WaiterId(2),
+    });
+    let serde_json::Value::Object(payload) = serde_json::json!({"status": "ok", "response": {}})
+    else {
+        unreachable!("the payload is an object");
+    };
+    harness.handle(Event::MessageReceived(crate::protocol::Message {
+        join_ref: Some("1".to_owned()),
+        ref_: Some("1".to_owned()),
+        topic: format!("realtime:{topic}"),
+        event: "phx_reply".to_owned(),
+        payload,
+    }));
+    harness
+}
+
+#[test]
+fn sends_a_broadcast_on_a_wire_topic_of_255_bytes() {
+    // With `realtime:`, 9 bytes, the wire topic is 255 bytes.
+    let topic = "t".repeat(246);
+    let mut harness = subscribed_to(&topic);
+    assert_eq!(
+        harness.handle(broadcast(ChannelId(2), WaiterId(3))),
+        [
+            Effect::SendBroadcast {
+                join_ref: "1".to_owned(),
+                ref_: "2".to_owned(),
+                topic: format!("realtime:{topic}"),
+                event: "cursor".to_owned(),
+                payload: Map::new(),
+            },
+            Effect::Resume(WaiterId(3), Outcome::Success),
+        ]
+    );
+}
+
+#[test]
+fn fails_a_broadcast_on_a_wire_topic_over_255_bytes_and_sends_nothing() {
+    let mut harness = subscribed_to(&"t".repeat(247));
+    assert_eq!(
+        harness.handle(broadcast(ChannelId(2), WaiterId(3))),
+        [Effect::Resume(
+            WaiterId(3),
+            Outcome::Failure(RealtimeError::broadcast_field_too_long())
+        )]
     );
 }
