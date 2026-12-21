@@ -53,6 +53,12 @@ pub use error::{ErrorKind, RealtimeError, Result};
 pub use futures_core;
 pub use heartbeat::HeartbeatEvent;
 pub use log_level::RealtimeServerLogLevel;
+/// The `serde` version of the `DeserializeOwned` bound of
+/// [`BroadcastMessage::decode`].
+///
+/// Its traits are part of this crate's API: a move to a new `serde` major
+/// version is a major release of this crate.
+pub use serde;
 /// The `serde_json` version of [`BroadcastPayload::Json`].
 ///
 /// Its `Value` is part of this crate's API: a move to a new `serde_json`

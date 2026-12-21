@@ -1,9 +1,13 @@
 //! The broadcasts a channel receives, as supabase-swift's
 //! `BroadcastMessage`.
 
+use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
-use crate::protocol::{DecodedBroadcast, FramePayload};
+use crate::{
+    RealtimeError, Result,
+    protocol::{DecodedBroadcast, FramePayload},
+};
 
 /// A message sent to a channel with broadcast, from
 /// [`RealtimeChannel::broadcasts`](crate::RealtimeChannel::broadcasts).
@@ -55,5 +59,122 @@ impl BroadcastMessage {
     /// The message payload.
     pub fn payload(&self) -> &BroadcastPayload {
         &self.payload
+    }
+
+    /// Decodes the payload as `T`. A [`BroadcastPayload::Binary`] payload is
+    /// read as JSON.
+    ///
+    /// Fails with [`ErrorKind::Decoding`](crate::ErrorKind::Decoding) when
+    /// the payload does not decode as `T`; the `serde_json` error is its
+    /// source.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # async fn run() -> supabase_realtime::Result<()> {
+    /// use serde::Deserialize;
+    /// use supabase_realtime::RealtimeClient;
+    ///
+    /// #[derive(Deserialize)]
+    /// struct Cursor {
+    ///     x: i32,
+    ///     y: i32,
+    /// }
+    ///
+    /// let client = RealtimeClient::new("https://abc.supabase.co/realtime/v1", "anon-key")?;
+    /// let channel = client.channel("room:lobby");
+    /// let mut cursors = channel.broadcasts("cursor");
+    /// channel.subscribe().await?;
+    /// while let Some(message) = cursors.next().await {
+    ///     let cursor: Cursor = message.decode()?;
+    ///     println!("{}, {}", cursor.x, cursor.y);
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn decode<T>(&self) -> Result<T>
+    where
+        T: DeserializeOwned,
+    {
+        let decoded = match &self.payload {
+            BroadcastPayload::Json(value) => T::deserialize(value),
+            BroadcastPayload::Binary(bytes) => serde_json::from_slice(bytes),
+        };
+        decoded.map_err(|error| {
+            RealtimeError::broadcast_decoding(&self.event, std::any::type_name::<T>())
+                .with_source(error)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // On wasm32 the tests run in Node under wasm-bindgen-test.
+    #[cfg(target_arch = "wasm32")]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
+
+    use std::error::Error;
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::ErrorKind;
+
+    /// A position, as an app reads it from a broadcast.
+    #[derive(Debug, PartialEq, serde::Deserialize)]
+    struct Cursor {
+        x: i32,
+    }
+
+    /// A message of the event `cursor` with `payload`.
+    fn message(payload: BroadcastPayload) -> BroadcastMessage {
+        BroadcastMessage {
+            event: "cursor".to_owned(),
+            payload,
+        }
+    }
+
+    #[test]
+    fn decodes_a_json_payload_as_a_type() {
+        let cursor: Cursor = message(BroadcastPayload::Json(json!({"x": 1})))
+            .decode()
+            .unwrap();
+        assert_eq!(cursor, Cursor { x: 1 });
+    }
+
+    #[test]
+    fn decodes_raw_bytes_as_json() {
+        let cursor: Cursor = message(BroadcastPayload::Binary(br#"{"x":2}"#.to_vec()))
+            .decode()
+            .unwrap();
+        assert_eq!(cursor, Cursor { x: 2 });
+    }
+
+    #[test]
+    fn fails_with_the_event_and_the_type_a_payload_did_not_decode_as() {
+        let error = message(BroadcastPayload::Json(json!({"y": 1})))
+            .decode::<Cursor>()
+            .unwrap_err();
+        assert_eq!(
+            (error.kind(), error.message(), error.source().is_some()),
+            (
+                ErrorKind::Decoding,
+                // The text of `type_name` may change between compilers.
+                format!(
+                    "broadcast \"cursor\" did not decode as {}",
+                    std::any::type_name::<Cursor>()
+                )
+                .as_str(),
+                true
+            )
+        );
+    }
+
+    #[test]
+    fn fails_for_raw_bytes_that_are_not_json() {
+        let error = message(BroadcastPayload::Binary(vec![0xFF]))
+            .decode::<Cursor>()
+            .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Decoding);
     }
 }

@@ -46,6 +46,10 @@ pub enum ErrorKind {
     /// removed the channel, or the server closed it: get a new one from
     /// [`RealtimeClient::channel`](crate::RealtimeClient::channel).
     ChannelRemoved,
+    /// A payload did not decode as the type asked for, such as a broadcast
+    /// read with [`BroadcastMessage::decode`](crate::BroadcastMessage::decode).
+    /// [`std::error::Error::source`] is the `serde_json` error.
+    Decoding,
 }
 
 /// The server codes that a join reason starts with, after which a retry
@@ -273,6 +277,15 @@ impl RealtimeError {
         }
     }
 
+    /// The error of the broadcast `event` whose payload did not decode as
+    /// the type `type_name`.
+    pub(crate) fn broadcast_decoding(event: &str, type_name: &str) -> Self {
+        RealtimeError::new(
+            ErrorKind::Decoding,
+            format!("broadcast \"{event}\" did not decode as {type_name}"),
+        )
+    }
+
     /// The error of a join that the server closed (`phx_close`).
     pub(crate) fn channel_closed_by_server() -> Self {
         RealtimeError::new(
@@ -360,11 +373,15 @@ impl RealtimeError {
     ///
     /// `false` for an error the caller must act on: a refused key, a refused
     /// upgrade with HTTP 401, 403 or 404, a configuration or a request that
-    /// cannot work. The client stops reconnecting when it meets one.
+    /// cannot work. The client stops reconnecting when it meets one. A
+    /// payload that does not decode is not retryable either.
     pub fn is_retryable(&self) -> bool {
         self.retry_override.unwrap_or(!matches!(
             self.kind,
-            ErrorKind::Unauthorized | ErrorKind::InvalidRequest | ErrorKind::InvalidConfiguration
+            ErrorKind::Unauthorized
+                | ErrorKind::InvalidRequest
+                | ErrorKind::InvalidConfiguration
+                | ErrorKind::Decoding
         ))
     }
 }
@@ -516,11 +533,15 @@ mod tests {
             ErrorKind::Unauthorized,
             ErrorKind::InvalidRequest,
             ErrorKind::InvalidConfiguration,
+            ErrorKind::Decoding,
         ]
         .into_iter()
         .map(|kind| RealtimeError::new(kind, "x").is_retryable())
         .collect();
-        assert_eq!(retried, [true, true, true, true, false, false, false]);
+        assert_eq!(
+            retried,
+            [true, true, true, true, false, false, false, false]
+        );
     }
 
     #[test]
