@@ -175,6 +175,9 @@ impl Machine {
         generation: u64,
     ) -> Vec<Effect> {
         if self.token_fetch_generation != Some(generation) {
+            tracing::debug!(
+                "Ignoring the result of access token fetch {generation}: not in flight"
+            );
             return Vec::new();
         }
         self.token_fetch_generation = None;
@@ -187,6 +190,8 @@ impl Machine {
             // Scheduled even when nothing changed, so a callback that failed
             // or returned the same token is asked again.
             effects.extend(self.schedule_token_refresh());
+        } else {
+            tracing::debug!("Dropping an access token fetched before a newer one was set");
         }
         let waiting: Vec<(ChannelId, u32)> = self
             .channels
@@ -313,6 +318,10 @@ impl Machine {
                 continue;
             }
             let wire_topic = record.wire_topic.clone();
+            tracing::debug!(
+                "Updating auth token for channel '{}'",
+                super::topic(&wire_topic)
+            );
             let ref_ = self.make_ref();
             if let Some(record) = self.channels.get_mut(&channel) {
                 record.sent_access_token = Some(token.clone());

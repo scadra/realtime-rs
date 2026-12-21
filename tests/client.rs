@@ -439,3 +439,139 @@ async fn keeps_running_after_the_access_token_callback_panics() {
         Some(RealtimeClientStatus::Disconnected(None))
     );
 }
+
+std::thread_local! {
+    /// The lines logged on this thread since the last [`Logs::capture`].
+    static LOG_LINES: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The log lines of one test.
+///
+/// One subscriber, set once for the process, writes each line to a buffer
+/// of the thread that logged it. A subscriber per test would not do: a log
+/// call that another test reached first, with no subscriber, can stay off
+/// for the whole process. The test runtime runs the client's task on the
+/// test's thread, so a test reads only its own lines.
+struct Logs;
+
+impl Logs {
+    /// Starts the capture of the lines logged on this thread.
+    fn capture() -> Logs {
+        static SUBSCRIBER: std::sync::Once = std::sync::Once::new();
+        SUBSCRIBER.call_once(|| {
+            let subscriber = tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::TRACE)
+                .without_time()
+                .with_ansi(false)
+                .with_target(false)
+                .with_writer(|| ThreadWriter)
+                .finish();
+            tracing::subscriber::set_global_default(subscriber)
+                .expect("no other test sets a global subscriber");
+        });
+        // A log call that registered while the subscriber was being set
+        // may have cached that it is off.
+        tracing::callsite::rebuild_interest_cache();
+        LOG_LINES.with(|lines| lines.borrow_mut().clear());
+        Logs
+    }
+
+    /// The lines logged on this thread since the capture started.
+    fn text(&self) -> String {
+        LOG_LINES.with(|lines| String::from_utf8(lines.borrow().clone()).unwrap())
+    }
+}
+
+/// A writer to the log buffer of the current thread.
+struct ThreadWriter;
+
+impl std::io::Write for ThreadWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        LOG_LINES.with(|lines| lines.borrow_mut().extend_from_slice(bytes));
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn logs_a_failed_access_token_callback_without_its_error() {
+    let logs = Logs::capture();
+    let client = RealtimeClient::builder("http://127.0.0.1:1/realtime/v1", "anon-key")
+        .access_token(|| async { Err::<Option<String>, _>("secret-text") })
+        .build()
+        .unwrap();
+    client.set_auth(None).await;
+    let logs = logs.text();
+    assert!(
+        logs.contains("ERROR Failed to fetch access token") && !logs.contains("secret-text"),
+        "{logs}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn logs_an_access_token_callback_that_did_not_return_in_time() {
+    let logs = Logs::capture();
+    client_with_a_hanging_callback().set_auth(None).await;
+    let logs = logs.text();
+    assert!(
+        logs.contains("ERROR The access token callback did not return within 10s"),
+        "{logs}"
+    );
+}
+
+/// A transport whose connect fails with an error that quotes the URL, as a
+/// browser's does.
+struct QuotingTransport;
+
+impl supabase_realtime::WebSocketTransport for QuotingTransport {
+    fn connect(
+        &self,
+        url: &str,
+    ) -> supabase_realtime::BoxFuture<
+        'static,
+        supabase_realtime::Result<supabase_realtime::WebSocketConnection>,
+    > {
+        let message = format!("The URL '{url}' is invalid");
+        Box::pin(async move {
+            Err(supabase_realtime::RealtimeError::new(
+                ErrorKind::InvalidRequest,
+                message,
+            ))
+        })
+    }
+}
+
+#[tokio::test]
+async fn logs_a_failed_connection_without_the_message_of_its_error() {
+    let logs = Logs::capture();
+    let client = RealtimeClient::builder("http://127.0.0.1:1/realtime/v1", "secret-key")
+        .transport(QuotingTransport)
+        .build()
+        .unwrap();
+    let _ = client.connect().await;
+    let logs = logs.text();
+    assert!(
+        logs.contains("ERROR Connection failed: InvalidRequest") && !logs.contains("secret-key"),
+        "{logs}"
+    );
+}
+
+#[tokio::test]
+async fn logs_a_text_frame_that_does_not_decode() {
+    let logs = Logs::capture();
+    let server = Server::start().await;
+    let client = client(&server);
+    let (connected, (mut socket, _)) = tokio::join!(client.connect(), server.accept());
+    connected.unwrap();
+    let mut changes = client.status_changes();
+    socket.send(Message::text("not json")).await.unwrap();
+    socket.close(None).await.unwrap();
+    // The client reads frames in order, so once it saw the close it read
+    // the frame before it.
+    while timeout(WAIT, changes.next()).await.unwrap() == Some(RealtimeClientStatus::Connected) {}
+    let logs = logs.text();
+    assert!(logs.contains("ERROR Failed to decode text frame"), "{logs}");
+}

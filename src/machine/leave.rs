@@ -63,8 +63,12 @@ impl Machine {
         };
         // A later subscribe is a new subscription, not a rejoin.
         record.is_automatic_rejoin = false;
+        let topic = super::topic(&record.wire_topic).to_owned();
         match record.phase.clone() {
-            Phase::Unsubscribed => done,
+            Phase::Unsubscribed => {
+                tracing::debug!("Unsubscribe no-op for channel '{topic}': already unsubscribed");
+                done
+            }
             Phase::Failed(_) => {
                 let mut effects = self.set_phase(channel, Phase::Unsubscribed);
                 effects.extend(done);
@@ -90,6 +94,9 @@ impl Machine {
                 let is_joining = matches!(record.phase, Phase::Joining { .. });
                 let wire_topic = record.wire_topic.clone();
                 let leave_ref = self.make_ref();
+                tracing::debug!(
+                    "Leaving channel '{topic}' (join_ref: {join_ref}, ref: {leave_ref})"
+                );
                 let mut effects = vec![Effect::Send(leave_message(
                     wire_topic, &join_ref, &leave_ref,
                 ))];
@@ -118,6 +125,7 @@ impl Machine {
             | Phase::RefreshingToken { .. }
             | Phase::Joining { .. }
             | Phase::WaitingToRetry { .. } => {
+                tracing::debug!("Unsubscribing channel '{topic}' without waiting for the server");
                 let join_ref = record.current_join_ref().map(str::to_owned);
                 let mut effects = join_ref
                     .map(|join_ref| self.send_leave(channel, &join_ref))
@@ -172,7 +180,13 @@ impl Machine {
             Phase::WaitingForSocket { .. }
             | Phase::RefreshingToken { .. }
             | Phase::Joining { .. }
-            | Phase::WaitingToRetry { .. } => self.leave(channel, None, false),
+            | Phase::WaitingToRetry { .. } => {
+                tracing::debug!(
+                    "Rolling back the join of channel '{}': its last subscribe was cancelled",
+                    super::topic(&record.wire_topic)
+                );
+                self.leave(channel, None, false)
+            }
             Phase::Unsubscribed
             | Phase::Subscribed { .. }
             | Phase::Leaving { .. }
@@ -184,6 +198,12 @@ impl Machine {
     pub(super) fn leave_timed_out(&mut self, channel: ChannelId, ref_: &str) -> Vec<Effect> {
         match self.channels.get(&channel).map(|record| &record.phase) {
             Some(Phase::Leaving { leave_ref, .. }) if leave_ref == ref_ => {
+                if let Some(record) = self.channels.get(&channel) {
+                    tracing::debug!(
+                        "Leave timed out for channel '{}'",
+                        super::topic(&record.wire_topic)
+                    );
+                }
                 self.leave_ended(channel, false)
             }
             _ => Vec::new(),
@@ -242,9 +262,10 @@ impl Machine {
     /// answers a leave, it also finishes the channel and drops it, as
     /// supabase-swift does.
     pub(super) fn receive_close(&mut self, message: &Message) -> Vec<Effect> {
-        let Some(channel) = self.routed_channel(&message.topic, message.join_ref.as_deref()) else {
+        let Some(channel) = self.route(message, message.join_ref.as_deref()) else {
             return Vec::new();
         };
+        tracing::debug!("Server closed channel '{}'", super::topic(&message.topic));
         let is_leaving = matches!(
             self.channels.get(&channel).map(|record| &record.phase),
             Some(Phase::Leaving { .. })
@@ -262,9 +283,13 @@ impl Machine {
     /// supabase-js does: the server lost the join, so a subscribed channel or
     /// a join in flight waits and joins again.
     pub(super) fn receive_channel_error(&mut self, message: &Message) -> Vec<Effect> {
-        let Some(channel) = self.routed_channel(&message.topic, message.join_ref.as_deref()) else {
+        let Some(channel) = self.route(message, message.join_ref.as_deref()) else {
             return Vec::new();
         };
+        tracing::debug!(
+            "Server reported an error on channel '{}'",
+            super::topic(&message.topic)
+        );
         let Some(record) = self.channels.get_mut(&channel) else {
             return Vec::new();
         };

@@ -1,0 +1,188 @@
+//! The log lines of the machine: Swift's wording, and no secret in them.
+
+use std::{cell::RefCell, sync::Once};
+
+use super::{token::set_auth, *};
+
+// On wasm32 the tests run in Node and in Chrome under wasm-bindgen-test.
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen_test::wasm_bindgen_test as test;
+
+std::thread_local! {
+    /// The lines logged on this thread.
+    static LOG_LINES: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+/// What `run` logs on this thread, at every level, one line per event.
+///
+/// One subscriber, set once for the process, writes each line to a buffer
+/// of the thread that logged it. A subscriber per test would not do: a log
+/// call that another test reached first, with no subscriber, can stay off
+/// for the whole process.
+fn logs_of<T>(run: impl FnOnce() -> T) -> String {
+    static SUBSCRIBER: Once = Once::new();
+    SUBSCRIBER.call_once(|| {
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .without_time()
+            .with_ansi(false)
+            .with_target(false)
+            .with_writer(|| ThreadWriter)
+            .finish();
+        tracing::subscriber::set_global_default(subscriber)
+            .expect("no other test sets a global subscriber");
+    });
+    // A log call that registered while the subscriber was being set
+    // may have cached that it is off.
+    tracing::callsite::rebuild_interest_cache();
+    LOG_LINES.with(|lines| lines.borrow_mut().clear());
+    run();
+    LOG_LINES
+        .with(|lines| String::from_utf8(lines.borrow().clone()))
+        .expect("the log lines are UTF-8")
+}
+
+/// A writer to the log buffer of the current thread.
+struct ThreadWriter;
+
+impl std::io::Write for ThreadWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        LOG_LINES.with(|lines| lines.borrow_mut().extend_from_slice(bytes));
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn logs_the_join_it_sends_at_debug() {
+    let mut harness = Harness::connected(SocketId(1));
+    let logs = logs_of(|| harness.handle(subscribe(WaiterId(2))));
+    assert!(
+        logs.contains("DEBUG Sending phx_join for channel 'room:lobby' (ref: 1, attempt: 1)"),
+        "{logs}"
+    );
+}
+
+#[test]
+fn logs_a_connection_change_by_the_names_of_its_variants() {
+    let mut harness = Harness::new();
+    let logs = logs_of(|| harness.handle(connect(WaiterId(1))));
+    assert!(
+        logs.contains("DEBUG Connection → Connecting on Connect"),
+        "{logs}"
+    );
+}
+
+#[test]
+fn logs_a_failed_subscribe_at_error_with_its_kind_and_code() {
+    let mut harness = Harness::connected(SocketId(1));
+    harness.handle(subscribe(WaiterId(2)));
+    let reason = "Unauthorized: You do not have permissions to read from this Channel topic";
+    let logs = logs_of(|| harness.handle(reply("1", "error", json!({"reason": reason}))));
+    assert!(
+        logs.contains(
+            "ERROR Failed to subscribe to channel 'room:lobby': Unauthorized Unauthorized"
+        ),
+        "{logs}"
+    );
+}
+
+#[test]
+fn logs_no_message_of_the_server() {
+    let mut harness = Harness::connected(SocketId(1));
+    harness.handle(subscribe(WaiterId(2)));
+    let reason = "Unauthorized: You do not have permissions to read from this Channel topic";
+    let logs = logs_of(|| harness.handle(reply("1", "error", json!({"reason": reason}))));
+    assert!(!logs.contains("permissions"), "{logs}");
+}
+
+#[test]
+fn logs_no_token_it_sends() {
+    let mut harness = Harness::subscribed(SocketId(1));
+    let logs = logs_of(|| harness.handle(set_auth("secret-token")));
+    assert!(
+        logs.contains("Updating auth token for channel 'room:lobby'")
+            && !logs.contains("secret-token"),
+        "{logs}"
+    );
+}
+
+#[test]
+fn logs_no_field_of_the_error_a_connection_change_holds() {
+    let mut harness = Harness::connected(SocketId(1));
+    let error = RealtimeError::new(
+        ErrorKind::Transport,
+        "failed to reach wss://abc.supabase.co/realtime/v1/websocket?apikey=secret-key",
+    );
+    let logs = logs_of(|| harness.handle(Event::SocketFailed(error)));
+    assert!(
+        logs.contains("Connection → Reconnecting on SocketFailed") && !logs.contains("secret-key"),
+        "{logs}"
+    );
+}
+
+/// The server's `status` reply to the heartbeat with `ref_`.
+fn heartbeat_reply(ref_: &str, status: &str) -> Event {
+    let Value::Object(payload) = json!({"status": status, "response": {}}) else {
+        unreachable!("the payload is an object");
+    };
+    Event::MessageReceived(Message {
+        join_ref: None,
+        ref_: Some(ref_.to_owned()),
+        topic: "phoenix".to_owned(),
+        event: "phx_reply".to_owned(),
+        payload,
+    })
+}
+
+#[test]
+fn logs_a_heartbeat_reply_other_than_ok_at_warn() {
+    let mut harness = Harness::connected(SocketId(1));
+    harness.handle(Event::TimerFired(TimerId::Heartbeat));
+    let logs = logs_of(|| harness.handle(heartbeat_reply("1", "error")));
+    assert!(
+        logs.contains("WARN The server answered the heartbeat with a status other than ok"),
+        "{logs}"
+    );
+}
+
+#[test]
+fn logs_no_warning_for_a_heartbeat_reply_that_is_ok() {
+    let mut harness = Harness::connected(SocketId(1));
+    harness.handle(Event::TimerFired(TimerId::Heartbeat));
+    let logs = logs_of(|| harness.handle(heartbeat_reply("1", "ok")));
+    assert!(!logs.contains("WARN"), "{logs}");
+}
+
+#[test]
+fn logs_a_frame_whose_join_ref_names_no_channel() {
+    let mut harness = Harness::subscribed(SocketId(1));
+    let logs = logs_of(|| harness.handle(server_message(Some("99"), None, "phx_close", json!({}))));
+    assert!(
+        logs.contains("Dropping 'phx_close' on 'realtime:room:lobby': no channel for join_ref 99"),
+        "{logs}"
+    );
+}
+
+#[test]
+fn logs_an_event_for_a_topic_without_a_channel() {
+    let mut harness = Harness::connected(SocketId(1));
+    let logs = logs_of(|| harness.handle(server_message(None, None, "broadcast", json!({}))));
+    assert!(
+        logs.contains("Dropping 'broadcast' for unknown topic 'realtime:room:lobby'"),
+        "{logs}"
+    );
+}
+
+#[test]
+fn logs_an_event_it_does_not_handle_yet_on_a_channel() {
+    let mut harness = Harness::subscribed(SocketId(1));
+    let logs = logs_of(|| harness.handle(server_message(None, None, "broadcast", json!({}))));
+    assert!(
+        logs.contains("Dropping 'broadcast' on 'room:lobby': unhandled event type"),
+        "{logs}"
+    );
+}

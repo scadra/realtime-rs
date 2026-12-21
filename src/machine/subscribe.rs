@@ -78,8 +78,12 @@ impl Machine {
             .entry(channel)
             .or_insert_with(|| ChannelRecord::new(topic));
         effects.extend(match record.phase {
-            Phase::Subscribed { .. } => vec![Effect::Resume(waiter, Outcome::Success)],
+            Phase::Subscribed { .. } => {
+                tracing::debug!("Subscribe no-op for channel '{topic}': already subscribed");
+                vec![Effect::Resume(waiter, Outcome::Success)]
+            }
             Phase::Unsubscribed | Phase::Failed(_) => {
+                tracing::debug!("Subscribe requested for channel '{topic}'");
                 record.subscribe_waiters.push(waiter);
                 record.has_refreshed_expired_token = false;
                 record.is_automatic_rejoin = false;
@@ -132,6 +136,10 @@ impl Machine {
         record.timed_out_join_ref = None;
         record.sent_access_token = self.tokens.token().cloned();
         let topic = record.wire_topic.clone();
+        tracing::debug!(
+            "Sending phx_join for channel '{}' (ref: {ref_}, attempt: {attempt})",
+            super::topic(&topic)
+        );
         let payload = join_payload(&self.options.version, self.tokens.token());
         let mut effects = self.set_phase(
             channel,
@@ -208,10 +216,8 @@ impl Machine {
     /// alone.
     pub(super) fn receive_join_reply(&mut self, message: &Message) -> Vec<Effect> {
         let join_ref = message.join_ref.as_deref().or(message.ref_.as_deref());
-        let (Some(channel), Some(ref_)) = (
-            self.routed_channel(&message.topic, join_ref),
-            message.ref_.as_deref(),
-        ) else {
+        let (Some(channel), Some(ref_)) = (self.route(message, join_ref), message.ref_.as_deref())
+        else {
             return Vec::new();
         };
         let Some(record) = self.channels.get(&channel) else {
@@ -229,6 +235,10 @@ impl Machine {
             Phase::WaitingToRetry { .. }
                 if record.timed_out_join_ref.as_deref() == Some(ref_) && status == Some("ok") =>
             {
+                tracing::debug!(
+                    "Late join reply for channel '{}' during the rejoin backoff",
+                    super::topic(&record.wire_topic)
+                );
                 let mut effects = self.confirm_join(channel, ref_);
                 effects.push(Effect::Cancel(TimerId::Rejoin { channel }));
                 effects
@@ -249,6 +259,10 @@ impl Machine {
         let mut effects = match inbound::reply_status(message) {
             Some("ok") => self.confirm_join(channel, ref_),
             Some("error") => {
+                tracing::debug!(
+                    "Server refused the join for channel '{}' (ref: {ref_})",
+                    super::topic(&message.topic)
+                );
                 let reason = inbound::reply_reason(message, "the server rejected the join");
                 self.join_attempt_failed(channel, attempt, RealtimeError::join_error(&reason))
             }
@@ -278,6 +292,10 @@ impl Machine {
             return Vec::new();
         }
         let attempt = *attempt;
+        tracing::debug!(
+            "Subscribe attempt {attempt} timed out for channel '{}'",
+            super::topic(&record.wire_topic)
+        );
         record.timed_out_join_ref = Some(ref_.to_owned());
         self.wait_to_rejoin(
             channel,
@@ -304,6 +322,10 @@ impl Machine {
         let Some(record) = self.channels.get_mut(&channel) else {
             return Vec::new();
         };
+        tracing::debug!(
+            "Server confirmed subscribe for channel '{}'",
+            super::topic(&record.wire_topic)
+        );
         record.timed_out_join_ref = None;
         record.has_refreshed_expired_token = false;
         let mut effects: Vec<_> = record
@@ -329,15 +351,23 @@ impl Machine {
         attempt: u32,
         error: RealtimeError,
     ) -> Vec<Effect> {
-        let has_refreshed = self
-            .channels
-            .get(&channel)
-            .is_some_and(|record| record.has_refreshed_expired_token);
+        let Some(record) = self.channels.get(&channel) else {
+            return Vec::new();
+        };
+        let has_refreshed = record.has_refreshed_expired_token;
+        let topic = super::topic(&record.wire_topic).to_owned();
         match error.join_recovery() {
             JoinRecovery::RefreshToken if !has_refreshed => {
+                tracing::debug!("Token expired for channel '{topic}', rejoining with a fresh one");
                 self.rejoin_with_fresh_token(channel, attempt + 1)
             }
-            JoinRecovery::Fail | JoinRecovery::RefreshToken => self.fail_subscribe(channel, error),
+            JoinRecovery::Fail | JoinRecovery::RefreshToken => {
+                tracing::error!(
+                    "Failed to subscribe to channel '{topic}': {}",
+                    error.log_summary()
+                );
+                self.fail_subscribe(channel, error)
+            }
             JoinRecovery::BackOff => {
                 self.wait_to_rejoin(channel, attempt, RATE_LIMIT_BACKOFF, error)
             }
@@ -357,6 +387,10 @@ impl Machine {
     ) -> Vec<Effect> {
         // Another failure ends the run of expired-token refusals.
         if let Some(record) = self.channels.get_mut(&channel) {
+            tracing::debug!(
+                "Retrying subscribe for '{}' in {delay:?}",
+                super::topic(&record.wire_topic)
+            );
             record.has_refreshed_expired_token = false;
         }
         let mut effects = self.set_phase(
@@ -398,6 +432,12 @@ impl Machine {
             return Vec::new();
         };
         let previous = std::mem::replace(&mut record.phase, phase);
+        tracing::debug!(
+            "Channel '{}': {} → {}",
+            super::topic(&record.wire_topic),
+            super::case_name(&previous),
+            super::case_name(&record.phase)
+        );
         let status = record.phase.status();
         if status == previous.status() {
             return Vec::new();

@@ -3,7 +3,9 @@
 
 use std::time::Duration;
 
-use super::{Connection, Effect, Event, Machine, Outcome, PendingHeartbeat, TimerId, WaiterId};
+use super::{
+    Connection, Effect, Event, Machine, Outcome, PendingHeartbeat, TimerId, WaiterId, case_name,
+};
 use crate::{HeartbeatEvent, RealtimeError, protocol::Message};
 
 /// The close code of a socket the client gives up on, rather than a normal
@@ -55,9 +57,16 @@ impl Machine {
             self.idle_disconnect_pending = false;
         }
         let previous = self.connection.clone();
+        let event_name = tracing::enabled!(tracing::Level::DEBUG).then(|| case_name(&event));
         let effects = self.connection_table(event);
         if self.connection == previous {
             return effects;
+        }
+        if let Some(event_name) = event_name {
+            tracing::debug!(
+                "Connection → {} on {event_name}",
+                case_name(&self.connection)
+            );
         }
         // A heartbeat pending on the old socket can never be acknowledged on
         // the new one.
@@ -199,6 +208,7 @@ impl Machine {
             return Vec::new();
         };
         if self.pending_heartbeat.is_some() {
+            tracing::debug!("Heartbeat timeout - previous heartbeat not acknowledged");
             let mut effects = vec![Effect::PublishHeartbeat(HeartbeatEvent::TimedOut)];
             effects.extend(
                 self.socket_went_away(Event::SocketFailed(RealtimeError::heartbeat_timeout())),
@@ -226,7 +236,8 @@ impl Machine {
     }
 
     /// Acknowledges the pending heartbeat when `message` replies to it. Any
-    /// reply proves the socket is alive, whatever its status.
+    /// reply proves the socket is alive, whatever its status; a status
+    /// other than `ok` is logged.
     pub(super) fn receive_heartbeat_reply(&mut self, message: &Message) -> Vec<Effect> {
         let Some(pending) = self
             .pending_heartbeat
@@ -234,6 +245,9 @@ impl Machine {
         else {
             return Vec::new();
         };
+        if super::inbound::reply_status(message) != Some("ok") {
+            tracing::warn!("The server answered the heartbeat with a status other than ok");
+        }
         let latency = self.now.elapsed.saturating_sub(pending.sent_at);
         vec![Effect::PublishHeartbeat(HeartbeatEvent::Acknowledged {
             latency,

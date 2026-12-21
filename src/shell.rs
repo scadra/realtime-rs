@@ -275,6 +275,8 @@ impl Shell {
             Input::MessageReceived { socket, message } => {
                 if self.is_installed(socket) {
                     self.apply(Event::MessageReceived(message));
+                } else {
+                    tracing::debug!("Ignoring an event from a stale connection");
                 }
             }
             Input::SocketClosed {
@@ -284,7 +286,13 @@ impl Shell {
             } => {
                 self.sinks.remove(&socket);
                 if self.is_installed(socket) {
+                    match code {
+                        Some(code) => tracing::debug!("WebSocket closed. Code: {code}"),
+                        None => tracing::debug!("WebSocket closed. Code: <none>"),
+                    }
                     self.apply(Event::SocketClosed { code, reason });
+                } else {
+                    tracing::debug!("Ignoring an event from a stale connection");
                 }
             }
             Input::TimerFired { id, generation } => {
@@ -399,11 +407,16 @@ impl Shell {
                 }
             }
             // Without a socket the message is dropped, as in supabase-swift.
-            Effect::Send(message) => {
-                if let Some(writer) = &self.writer {
+            Effect::Send(message) => match &self.writer {
+                Some(writer) => {
                     let _ = writer.queue.send(protocol::encode_text(&message));
                 }
-            }
+                None => tracing::debug!(
+                    "Dropping {} on '{}': no socket",
+                    message.event,
+                    message.topic
+                ),
+            },
             Effect::Schedule(id, after) => self.schedule(id, after),
             Effect::Cancel(id) => {
                 if let Some((_, timer)) = self.timers.remove(&id) {
@@ -453,10 +466,12 @@ impl Shell {
             let result = call.await;
             let _ = inbox.send(Input::TokenFetchEnded { generation, result });
         });
-        let wait = sleep(self.request_timeout);
+        let request_timeout = self.request_timeout;
+        let wait = sleep(request_timeout);
         let inbox = self.inbox.clone();
         let timeout = spawn(async move {
             wait.await;
+            tracing::error!("The access token callback did not return within {request_timeout:?}");
             let _ = inbox.send(Input::TokenFetchEnded {
                 generation,
                 result: None,
@@ -520,6 +535,11 @@ impl Shell {
     /// attempt or a disconnect replaced it: then a socket that opened is
     /// closed.
     fn connect_ended(&mut self, socket: SocketId, result: Result<WebSocketConnection>) {
+        // Logged before the check, as in supabase-swift: a failure of a
+        // replaced attempt is still a failure.
+        if let Err(error) = &result {
+            tracing::error!("Connection failed: {}", error.log_summary());
+        }
         if !self
             .connect_attempt
             .as_ref()
@@ -539,6 +559,7 @@ impl Shell {
         self.connect_attempt = None;
         match result {
             Ok(connection) => {
+                tracing::debug!("Connected to realtime WebSocket");
                 let (sink, events) = connection.into_parts();
                 self.sinks.insert(socket, Arc::new(sync::Mutex::new(sink)));
                 self.unread.insert(socket, events);
@@ -630,6 +651,21 @@ fn jitter() -> f64 {
     bits as f64 / (1_u64 << 53) as f64
 }
 
+/// The token of a callback `result`, or `None` for an error, which is
+/// logged without its description: an error the app returns can hold any
+/// text, as supabase-swift's `LogRedaction.code(of:)` says.
+fn token_of(
+    result: std::result::Result<Option<String>, Box<dyn std::error::Error + Send + Sync>>,
+) -> Option<Option<AccessToken>> {
+    match result {
+        Ok(token) => Some(token.map(AccessToken::new)),
+        Err(_) => {
+            tracing::error!("Failed to fetch access token");
+            None
+        }
+    }
+}
+
 /// One call of `callback`: the token it returns, or `None` when it fails.
 /// The callback runs in the task that polls the call, so a callback that
 /// panics stops only that task.
@@ -639,12 +675,7 @@ fn call_access_token(
     callback: &AccessTokenCallback,
 ) -> impl Future<Output = Option<Option<AccessToken>>> + Send + 'static {
     let callback = Arc::clone(callback);
-    async move {
-        callback()
-            .await
-            .ok()
-            .map(|token| token.map(AccessToken::new))
-    }
+    async move { token_of(callback().await) }
 }
 
 /// One call of `callback`: the token it returns, or `None` when it fails.
@@ -657,12 +688,7 @@ fn call_access_token(
     callback: &AccessTokenCallback,
 ) -> impl Future<Output = Option<Option<AccessToken>>> + Send + 'static {
     let callback = Arc::clone(callback);
-    send_wrapper::SendWrapper::new(async move {
-        callback()
-            .await
-            .ok()
-            .map(|token| token.map(AccessToken::new))
-    })
+    send_wrapper::SendWrapper::new(async move { token_of(callback().await) })
 }
 
 /// The wall-clock time since the Unix epoch, which a token's `exp` counts
@@ -697,9 +723,13 @@ async fn read(socket: SocketId, mut events: Events, inbox: mpsc::UnboundedSender
     let (code, reason) = loop {
         match events.next().await {
             Some(WebSocketEvent::Frame(WebSocketFrame::Text(text))) => {
-                // A frame that does not decode is dropped.
-                if let Ok(message) = protocol::decode_text(&text) {
-                    let _ = inbox.send(Input::MessageReceived { socket, message });
+                // A frame that does not decode is dropped. Its error is not
+                // logged: it quotes the frame, which the server wrote.
+                match protocol::decode_text(&text) {
+                    Ok(message) => {
+                        let _ = inbox.send(Input::MessageReceived { socket, message });
+                    }
+                    Err(_) => tracing::error!("Failed to decode text frame"),
                 }
             }
             // Binary frames carry broadcasts, which channels read.

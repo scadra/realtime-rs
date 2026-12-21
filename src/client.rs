@@ -253,6 +253,7 @@ impl RealtimeClient {
     /// [`ErrorKind::Cancelled`] when [`RealtimeClient::disconnect`]
     /// interrupts the attempt.
     pub async fn connect(&self) -> Result<()> {
+        tracing::debug!("Connecting...");
         let waiter = self.inner.next_waiter();
         let (reply, outcome) = oneshot::channel();
         let _ = self.inner.inbox.send(Input::Connect { waiter, reply });
@@ -399,6 +400,7 @@ impl RealtimeClient {
 
     /// Asks the shell to disconnect and waits for the close frame.
     async fn close(&self, code: Option<u16>, reason: Option<String>) {
+        tracing::debug!("Closing WebSocket connection");
         let (done, sent) = oneshot::channel();
         let _ = self
             .inner

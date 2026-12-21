@@ -16,6 +16,7 @@ use crate::{
 mod channel_loss;
 mod connection;
 mod heartbeat;
+mod logs;
 mod reconnect;
 mod remove;
 mod subscribe;

@@ -552,6 +552,24 @@ pub(crate) struct Machine {
     token_refresh_scheduled: bool,
 }
 
+/// The name of the variant of `value`, without its fields, as
+/// supabase-swift's `caseName(of:)`: a log line never shows the fields,
+/// which can hold an error's message.
+fn case_name(value: &impl fmt::Debug) -> String {
+    let debug = format!("{value:?}");
+    debug
+        .split(['(', '{', ' '])
+        .next()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// The topic of the wire topic `wire_topic`, without the `realtime:`
+/// prefix, as the app named it.
+fn topic(wire_topic: &str) -> &str {
+    wire_topic.strip_prefix("realtime:").unwrap_or(wire_topic)
+}
+
 impl Machine {
     /// A disconnected machine that runs with `options`.
     pub(crate) fn new(options: Options) -> Self {

@@ -16,14 +16,44 @@ impl Machine {
             "phx_close" => self.receive_close(&message),
             "phx_error" => self.receive_channel_error(&message),
             "phx_reply" => self.receive_join_reply(&message),
-            _ => Vec::new(),
+            _ => {
+                match self.routed_channel(&message.topic, None) {
+                    Some(_) => tracing::debug!(
+                        "Dropping '{}' on '{}': unhandled event type",
+                        message.event,
+                        super::topic(&message.topic)
+                    ),
+                    None => tracing::debug!(
+                        "Dropping '{}' for unknown topic '{}'",
+                        message.event,
+                        message.topic
+                    ),
+                }
+                Vec::new()
+            }
         }
+    }
+
+    /// The channel of `message` whose frames carry `join_ref`, as
+    /// [`Machine::routed_channel`]. A frame that matches no channel is
+    /// logged.
+    pub(super) fn route(&self, message: &Message, join_ref: Option<&str>) -> Option<ChannelId> {
+        let channel = self.routed_channel(&message.topic, join_ref);
+        if channel.is_none() {
+            tracing::debug!(
+                "Dropping '{}' on '{}': no channel for join_ref {}",
+                message.event,
+                message.topic,
+                join_ref.unwrap_or("<none>")
+            );
+        }
+        channel
     }
 
     /// The channel of the wire topic `topic` whose frames carry `join_ref`:
     /// the channel of that join, or of the leave that ends it. With no
     /// `join_ref`, the live channel of the topic.
-    pub(super) fn routed_channel(&self, topic: &str, join_ref: Option<&str>) -> Option<ChannelId> {
+    fn routed_channel(&self, topic: &str, join_ref: Option<&str>) -> Option<ChannelId> {
         self.channels
             .iter()
             .find(|(_, record)| {

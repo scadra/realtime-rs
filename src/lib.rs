@@ -19,6 +19,15 @@
 //! unit test. An async *shell* runs the effects on a runtime and a WebSocket
 //! transport. supabase-swift's `Realtime` module uses the same split.
 //!
+//! ## Logging
+//!
+//! The client logs with [`tracing`](https://docs.rs/tracing), with
+//! supabase-swift's wording: each step at `DEBUG`, an odd answer of the
+//! server at `WARN`, and a failure at `ERROR`.
+//! Install a subscriber to see the lines, and filter them by the target
+//! `supabase_realtime`. A line never holds a token, the API key, or the
+//! message of an error: an error shows only its kind and its codes.
+//!
 //! [Supabase Realtime]: https://supabase.com/docs/guides/realtime
 
 #![forbid(unsafe_code)]

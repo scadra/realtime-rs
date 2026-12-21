@@ -310,6 +310,21 @@ impl RealtimeError {
         )
     }
 
+    /// A description for a log line that leaves out what can leak, as
+    /// supabase-swift's `LogRedaction.summary`: the kind and the codes,
+    /// never the message, which can hold the server's text or a URL with
+    /// the API key.
+    pub(crate) fn log_summary(&self) -> String {
+        let mut summary = format!("{:?}", self.kind);
+        if let Some(code) = &self.code {
+            summary.push_str(&format!(" {code}"));
+        }
+        if let Some(close_code) = self.close_code {
+            summary.push_str(&format!(" (close {close_code})"));
+        }
+        summary
+    }
+
     /// The error of a call that a disconnect interrupted.
     pub(crate) fn cancelled() -> Self {
         RealtimeError::new(
@@ -446,6 +461,15 @@ mod tests {
                 ErrorKind::Unauthorized,
                 ErrorKind::Server,
             ]
+        );
+    }
+
+    #[test]
+    fn summarizes_an_error_for_a_log_by_its_kind_and_codes_only() {
+        let error = RealtimeError::socket_closed(Some(4001), Some("Unauthorized: bad key"));
+        assert_eq!(
+            error.log_summary(),
+            format!("{:?} (close 4001)", error.kind())
         );
     }
 
