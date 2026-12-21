@@ -23,7 +23,7 @@ use std::{
 
 use crate::{
     BroadcastMessage, HeartbeatEvent, RealtimeChannelStatus, RealtimeClientStatus, RealtimeError,
-    protocol::Message,
+    protocol::{DecodedBroadcast, Message},
 };
 
 use token::{TokenFetchResult, Tokens};
@@ -158,6 +158,8 @@ pub(crate) enum Event {
     SocketFailed(RealtimeError),
     /// The server sent a message on the current socket.
     MessageReceived(Message),
+    /// The server sent a broadcast in a binary frame on the current socket.
+    BinaryBroadcastReceived(DecodedBroadcast),
     /// A timer that the machine scheduled is due.
     TimerFired(TimerId),
     /// A caller stopped waiting.
@@ -640,6 +642,7 @@ impl Machine {
                 self.leave_timed_out(channel, &ref_)
             }
             Event::MessageReceived(message) => self.receive(message),
+            Event::BinaryBroadcastReceived(broadcast) => self.receive_binary_broadcast(broadcast),
             Event::Subscribe {
                 channel,
                 topic,

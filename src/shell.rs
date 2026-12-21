@@ -23,7 +23,7 @@ use crate::{
         AccessToken, ChannelId, CoreTime, Effect, Event, Machine, Options, Outcome, SocketId,
         TimerId, WaiterId,
     },
-    protocol::{self, Message},
+    protocol::{self, DecodedBroadcast, Message},
     transport::Events,
 };
 
@@ -65,6 +65,13 @@ pub(crate) enum Input {
         socket: SocketId,
         /// The open connection, or the failure.
         result: Result<WebSocketConnection>,
+    },
+    /// The server sent a broadcast in a binary frame on a socket.
+    BinaryBroadcastReceived {
+        /// The socket.
+        socket: SocketId,
+        /// The decoded broadcast.
+        broadcast: DecodedBroadcast,
     },
     /// The server sent a message on a socket.
     MessageReceived {
@@ -275,6 +282,13 @@ impl Shell {
             Input::MessageReceived { socket, message } => {
                 if self.is_installed(socket) {
                     self.apply(Event::MessageReceived(message));
+                } else {
+                    tracing::debug!("Ignoring an event from a stale connection");
+                }
+            }
+            Input::BinaryBroadcastReceived { socket, broadcast } => {
+                if self.is_installed(socket) {
+                    self.apply(Event::BinaryBroadcastReceived(broadcast));
                 } else {
                     tracing::debug!("Ignoring an event from a stale connection");
                 }
@@ -718,8 +732,8 @@ fn jitter() -> f64 {
     js_sys::Math::random()
 }
 
-/// Reads the events of `socket`: reports each text message that decodes,
-/// then the close, through `inbox`.
+/// Reads the events of `socket`: reports each text message and binary
+/// broadcast that decodes, then the close, through `inbox`.
 async fn read(socket: SocketId, mut events: Events, inbox: mpsc::UnboundedSender<Input>) {
     let (code, reason) = loop {
         match events.next().await {
@@ -733,8 +747,12 @@ async fn read(socket: SocketId, mut events: Events, inbox: mpsc::UnboundedSender
                     Err(_) => tracing::error!("Failed to decode text frame"),
                 }
             }
-            // Binary frames carry broadcasts, which channels read.
-            Some(WebSocketEvent::Frame(_)) => {}
+            // A binary frame that does not decode is dropped.
+            Some(WebSocketEvent::Frame(WebSocketFrame::Binary(data))) => {
+                if let Ok(broadcast) = protocol::decode_binary(&data) {
+                    let _ = inbox.send(Input::BinaryBroadcastReceived { socket, broadcast });
+                }
+            }
             Some(WebSocketEvent::Closed { code, reason }) => break (code, reason),
             // A stream that ends without its close event dropped.
             None => break (None, None),

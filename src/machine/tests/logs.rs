@@ -196,3 +196,21 @@ fn logs_a_broadcast_without_an_event() {
         "{logs}"
     );
 }
+
+#[test]
+fn logs_a_binary_broadcast_for_a_topic_without_a_channel() {
+    let mut harness = Harness::connected(SocketId(1));
+    let logs = logs_of(|| {
+        harness.handle(Event::BinaryBroadcastReceived(
+            crate::protocol::DecodedBroadcast {
+                topic: "realtime:room:lobby".to_owned(),
+                event: "cursor".to_owned(),
+                payload: serde_json::Map::new(),
+            },
+        ))
+    });
+    assert!(
+        logs.contains("Dropping a binary broadcast for unknown topic 'realtime:room:lobby'"),
+        "{logs}"
+    );
+}

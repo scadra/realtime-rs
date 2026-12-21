@@ -1,11 +1,14 @@
-//! The Realtime protocol 2.0.0 wire format: text frames hold a JSON array.
+//! The Realtime protocol 2.0.0 wire format: text frames hold a JSON array,
+//! and binary frames carry broadcasts.
 
+mod binary;
 mod text;
 
 use std::fmt;
 
 use serde_json::{Map, Value};
 
+pub(crate) use binary::{DecodedBroadcast, decode_binary};
 pub(crate) use text::{decode_text, encode_text};
 
 /// One protocol message, whatever frame carried it. Its `Debug` hides the

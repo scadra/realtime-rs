@@ -659,3 +659,54 @@ async fn ends_at_once_the_broadcasts_asked_of_a_removed_channel() {
         None
     );
 }
+
+/// Sends a binary broadcast (kind 4) of `event` on `room:lobby`, with the
+/// JSON `payload`.
+async fn binary_broadcast(socket: &mut ServerSocket, event: &str, payload: Value) {
+    let topic = "realtime:room:lobby";
+    let mut frame = vec![
+        4,
+        u8::try_from(topic.len()).unwrap(),
+        u8::try_from(event.len()).unwrap(),
+        0,
+        1,
+    ];
+    frame.extend_from_slice(topic.as_bytes());
+    frame.extend_from_slice(event.as_bytes());
+    frame.extend_from_slice(payload.to_string().as_bytes());
+    socket.send(Message::binary(frame)).await.unwrap();
+}
+
+#[tokio::test]
+async fn streams_a_broadcast_of_a_binary_frame() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let mut cursors = channel.broadcasts("cursor");
+    let (subscribed, mut socket) = tokio::join!(channel.subscribe(), accept_and_confirm(&server));
+    subscribed.unwrap();
+    binary_broadcast(&mut socket, "cursor", json!({"x": 1})).await;
+    let message = timeout(WAIT, cursors.next()).await.unwrap().unwrap();
+    assert_eq!(
+        (message.event(), message.payload()),
+        ("cursor", &BroadcastPayload::Json(json!({"x": 1})))
+    );
+}
+
+#[tokio::test]
+async fn skips_a_binary_frame_that_does_not_decode() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let mut cursors = channel.broadcasts("cursor");
+    let (subscribed, mut socket) = tokio::join!(channel.subscribe(), accept_and_confirm(&server));
+    subscribed.unwrap();
+    socket.send(Message::binary(vec![4, 1])).await.unwrap();
+    binary_broadcast(&mut socket, "cursor", json!({"x": 2})).await;
+    let message = timeout(WAIT, cursors.next()).await.unwrap().unwrap();
+    assert_eq!(
+        message.payload(),
+        &BroadcastPayload::Json(json!({"x": 2})),
+        "{message:?}"
+    );
+}

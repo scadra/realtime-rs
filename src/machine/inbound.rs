@@ -2,7 +2,10 @@
 //! `RealtimeCore+Inbound.swift`.
 
 use super::{ChannelId, Delivery, Effect, Machine};
-use crate::{BroadcastMessage, protocol::Message};
+use crate::{
+    BroadcastMessage,
+    protocol::{DecodedBroadcast, Message},
+};
 
 impl Machine {
     /// Routes a message from the server: heartbeat replies on the `phoenix`
@@ -50,6 +53,21 @@ impl Machine {
                 Vec::new()
             }
         }
+    }
+
+    /// Delivers a binary broadcast to the live channel of its wire topic.
+    pub(super) fn receive_binary_broadcast(&mut self, broadcast: DecodedBroadcast) -> Vec<Effect> {
+        let Some(channel) = self.routed_channel(&broadcast.topic, None) else {
+            tracing::debug!(
+                "Dropping a binary broadcast for unknown topic '{}'",
+                broadcast.topic
+            );
+            return Vec::new();
+        };
+        vec![Effect::Deliver(
+            channel,
+            Delivery::Broadcast(BroadcastMessage::from_binary(broadcast)),
+        )]
     }
 
     /// The channel of `message` whose frames carry `join_ref`, as

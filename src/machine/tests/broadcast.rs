@@ -5,7 +5,8 @@ use serde_json::{Value, json};
 use super::{CHANNEL, Harness, server_message};
 use crate::{
     BroadcastMessage, BroadcastPayload,
-    machine::{Delivery, Effect, SocketId},
+    machine::{Delivery, Effect, Event, SocketId},
+    protocol::DecodedBroadcast,
 };
 // On wasm32 the tests run in Node under wasm-bindgen-test.
 #[cfg(target_arch = "wasm32")]
@@ -104,6 +105,40 @@ fn drops_a_broadcast_for_a_topic_without_a_channel() {
             "broadcast",
             json!({"event": "cursor", "payload": {}})
         )),
+        []
+    );
+}
+
+/// A binary broadcast of `event` on `topic`, with `payload`.
+fn binary_broadcast(topic: &str, event: &str, payload: Value) -> Event {
+    let Value::Object(payload) = payload else {
+        unreachable!("the payload is an object");
+    };
+    Event::BinaryBroadcastReceived(DecodedBroadcast {
+        topic: topic.to_owned(),
+        event: event.to_owned(),
+        payload,
+    })
+}
+
+#[test]
+fn delivers_a_binary_broadcast_to_the_channel_of_its_topic() {
+    let mut harness = Harness::subscribed(SocketId(1));
+    assert_eq!(
+        harness.handle(binary_broadcast(
+            super::WIRE_TOPIC,
+            "cursor",
+            json!({"x": 1})
+        )),
+        [delivery("cursor", json!({"x": 1}))]
+    );
+}
+
+#[test]
+fn drops_a_binary_broadcast_for_a_topic_without_a_channel() {
+    let mut harness = Harness::subscribed(SocketId(1));
+    assert_eq!(
+        harness.handle(binary_broadcast("realtime:other", "cursor", json!({}))),
         []
     );
 }
