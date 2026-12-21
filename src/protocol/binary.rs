@@ -13,8 +13,20 @@ use super::DecodeError;
 /// The kind byte of a broadcast the server sends.
 const USER_BROADCAST: u8 = 4;
 
+/// The encoding byte of a raw payload.
+const ENCODING_BINARY: u8 = 0;
+
 /// The encoding byte of a JSON payload.
 const ENCODING_JSON: u8 = 1;
+
+/// The payload of a binary frame.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum FramePayload {
+    /// A JSON object.
+    Json(Map<String, Value>),
+    /// Raw bytes.
+    Binary(Vec<u8>),
+}
 
 /// A broadcast the server sent in a binary frame.
 #[derive(Clone, Debug, PartialEq)]
@@ -22,11 +34,11 @@ pub(crate) struct DecodedBroadcast {
     /// The topic on the wire, with its `realtime:` prefix.
     pub(crate) topic: String,
     pub(crate) event: String,
-    pub(crate) payload: Map<String, Value>,
+    pub(crate) payload: FramePayload,
 }
 
 /// Decodes a broadcast the server sent. The metadata must be a JSON object,
-/// which is not kept yet. A raw payload (encoding 0) is rejected.
+/// which is not kept yet.
 pub(crate) fn decode_binary(frame: &[u8]) -> Result<DecodedBroadcast, DecodeError> {
     let error = |message: &str| DecodeError(message.to_owned());
     let [kind, topic_len, event_len, meta_len, encoding, ..] = *frame else {
@@ -40,7 +52,7 @@ pub(crate) fn decode_binary(frame: &[u8]) -> Result<DecodedBroadcast, DecodeErro
             "Unexpected binary frame kind: {kind}, expected {USER_BROADCAST}."
         )));
     }
-    if encoding != ENCODING_JSON {
+    if encoding != ENCODING_JSON && encoding != ENCODING_BINARY {
         return Err(DecodeError(format!(
             "Unknown payload encoding: {encoding}."
         )));
@@ -65,10 +77,15 @@ pub(crate) fn decode_binary(frame: &[u8]) -> Result<DecodedBroadcast, DecodeErro
     if !meta.is_empty() {
         json_object(meta, "metadata")?;
     }
+    let payload = if encoding == ENCODING_JSON {
+        FramePayload::Json(json_object(payload, "payload")?)
+    } else {
+        FramePayload::Binary(payload.to_vec())
+    };
     Ok(DecodedBroadcast {
         topic: topic.to_owned(),
         event: event.to_owned(),
-        payload: json_object(payload, "payload")?,
+        payload,
     })
 }
 
@@ -134,8 +151,43 @@ mod tests {
             DecodedBroadcast {
                 topic: "realtime:test".into(),
                 event: "my_event".into(),
-                payload: object(json!({"count": 42})),
+                payload: FramePayload::Json(object(json!({"count": 42}))),
             }
+        );
+    }
+
+    #[test]
+    fn decodes_a_binary_broadcast() {
+        let frame = server_frame("realtime:test", "bin", b"", 0, &[0xDE, 0xAD, 0xBE, 0xEF]);
+        assert_eq!(
+            decode_binary(&frame).unwrap().payload,
+            FramePayload::Binary(vec![0xDE, 0xAD, 0xBE, 0xEF])
+        );
+    }
+
+    #[test]
+    fn decodes_a_binary_payload_after_its_metadata() {
+        let frame = server_frame("realtime:test", "evt", br#"{"key":"val"}"#, 0, &[0x01]);
+        assert_eq!(
+            decode_binary(&frame).unwrap().payload,
+            FramePayload::Binary(vec![0x01])
+        );
+    }
+
+    #[test]
+    fn rejects_the_metadata_of_a_binary_payload_that_is_not_an_object() {
+        assert_eq!(
+            decode_error(&server_frame("t", "e", b"[1]", 0, b"")),
+            "Expected object for metadata."
+        );
+    }
+
+    #[test]
+    fn decodes_an_empty_binary_payload() {
+        let frame = server_frame("t", "e", b"", 0, b"");
+        assert_eq!(
+            decode_binary(&frame).unwrap().payload,
+            FramePayload::Binary(vec![])
         );
     }
 
@@ -151,7 +203,7 @@ mod tests {
         );
         assert_eq!(
             decode_binary(&frame).unwrap().payload,
-            object(json!({"record": {"id": 1}}))
+            FramePayload::Json(object(json!({"record": {"id": 1}})))
         );
     }
 

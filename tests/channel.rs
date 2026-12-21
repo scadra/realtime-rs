@@ -663,17 +663,23 @@ async fn ends_at_once_the_broadcasts_asked_of_a_removed_channel() {
 /// Sends a binary broadcast (kind 4) of `event` on `room:lobby`, with the
 /// JSON `payload`.
 async fn binary_broadcast(socket: &mut ServerSocket, event: &str, payload: Value) {
+    binary_frame(socket, event, 1, payload.to_string().as_bytes()).await;
+}
+
+/// Sends a binary frame (kind 4) of `event` on `room:lobby`, with the
+/// payload `bytes` in `encoding`: 1 for JSON, 0 for raw bytes.
+async fn binary_frame(socket: &mut ServerSocket, event: &str, encoding: u8, bytes: &[u8]) {
     let topic = "realtime:room:lobby";
     let mut frame = vec![
         4,
         u8::try_from(topic.len()).unwrap(),
         u8::try_from(event.len()).unwrap(),
         0,
-        1,
+        encoding,
     ];
     frame.extend_from_slice(topic.as_bytes());
     frame.extend_from_slice(event.as_bytes());
-    frame.extend_from_slice(payload.to_string().as_bytes());
+    frame.extend_from_slice(bytes);
     socket.send(Message::binary(frame)).await.unwrap();
 }
 
@@ -707,6 +713,23 @@ async fn skips_a_binary_frame_that_does_not_decode() {
     assert_eq!(
         message.payload(),
         &BroadcastPayload::Json(json!({"x": 2})),
+        "{message:?}"
+    );
+}
+
+#[tokio::test]
+async fn streams_the_raw_bytes_of_a_binary_broadcast() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let mut frames = channel.broadcasts("frame");
+    let (subscribed, mut socket) = tokio::join!(channel.subscribe(), accept_and_confirm(&server));
+    subscribed.unwrap();
+    binary_frame(&mut socket, "frame", 0, &[0xDE, 0xAD]).await;
+    let message = timeout(WAIT, frames.next()).await.unwrap().unwrap();
+    assert_eq!(
+        message.payload(),
+        &BroadcastPayload::Binary(vec![0xDE, 0xAD]),
         "{message:?}"
     );
 }

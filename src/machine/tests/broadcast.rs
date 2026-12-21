@@ -6,7 +6,7 @@ use super::{CHANNEL, Harness, server_message};
 use crate::{
     BroadcastMessage, BroadcastPayload,
     machine::{Delivery, Effect, Event, SocketId},
-    protocol::DecodedBroadcast,
+    protocol::{DecodedBroadcast, FramePayload},
 };
 // On wasm32 the tests run in Node under wasm-bindgen-test.
 #[cfg(target_arch = "wasm32")]
@@ -117,7 +117,7 @@ fn binary_broadcast(topic: &str, event: &str, payload: Value) -> Event {
     Event::BinaryBroadcastReceived(DecodedBroadcast {
         topic: topic.to_owned(),
         event: event.to_owned(),
-        payload,
+        payload: FramePayload::Json(payload),
     })
 }
 
@@ -140,5 +140,24 @@ fn drops_a_binary_broadcast_for_a_topic_without_a_channel() {
     assert_eq!(
         harness.handle(binary_broadcast("realtime:other", "cursor", json!({}))),
         []
+    );
+}
+
+#[test]
+fn delivers_the_raw_bytes_of_a_binary_broadcast() {
+    let mut harness = Harness::subscribed(SocketId(1));
+    assert_eq!(
+        harness.handle(Event::BinaryBroadcastReceived(DecodedBroadcast {
+            topic: super::WIRE_TOPIC.to_owned(),
+            event: "frame".to_owned(),
+            payload: FramePayload::Binary(vec![1, 2, 3]),
+        })),
+        [Effect::Deliver(
+            CHANNEL,
+            Delivery::Broadcast(BroadcastMessage {
+                event: "frame".to_owned(),
+                payload: BroadcastPayload::Binary(vec![1, 2, 3]),
+            })
+        )]
     );
 }

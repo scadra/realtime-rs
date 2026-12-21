@@ -3,7 +3,7 @@
 
 use serde_json::{Map, Value};
 
-use crate::protocol::DecodedBroadcast;
+use crate::protocol::{DecodedBroadcast, FramePayload};
 
 /// A message sent to a channel with broadcast, from
 /// [`RealtimeChannel::broadcasts`](crate::RealtimeChannel::broadcasts).
@@ -17,8 +17,10 @@ pub struct BroadcastMessage {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum BroadcastPayload {
-    /// A JSON payload.
+    /// A JSON payload, from a text frame or a JSON-encoded binary frame.
     Json(Value),
+    /// Raw bytes from a binary frame.
+    Binary(Vec<u8>),
 }
 
 impl BroadcastMessage {
@@ -38,7 +40,10 @@ impl BroadcastMessage {
     pub(crate) fn from_binary(broadcast: DecodedBroadcast) -> BroadcastMessage {
         BroadcastMessage {
             event: broadcast.event,
-            payload: BroadcastPayload::Json(Value::Object(broadcast.payload)),
+            payload: match broadcast.payload {
+                FramePayload::Json(object) => BroadcastPayload::Json(Value::Object(object)),
+                FramePayload::Binary(bytes) => BroadcastPayload::Binary(bytes),
+            },
         }
     }
 

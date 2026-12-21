@@ -8,7 +8,7 @@ use std::fmt;
 
 use serde_json::{Map, Value};
 
-pub(crate) use binary::{DecodedBroadcast, decode_binary};
+pub(crate) use binary::{DecodedBroadcast, FramePayload, decode_binary};
 pub(crate) use text::{decode_text, encode_text};
 
 /// One protocol message, whatever frame carried it. Its `Debug` hides the
