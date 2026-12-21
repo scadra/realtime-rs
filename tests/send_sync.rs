@@ -8,7 +8,8 @@ use supabase_realtime::{
     BroadcastMessage, BroadcastPayload, Broadcasts, ChannelStatusChanges, ErrorKind,
     HeartbeatEvent, Heartbeats, RealtimeChannel, RealtimeChannelStatus, RealtimeClient,
     RealtimeClientBuilder, RealtimeClientStatus, RealtimeError, RealtimeServerLogLevel,
-    StatusChanges, WebSocketConnection, WebSocketEvent, WebSocketFrame,
+    StatusChanges, TypedBroadcastMessage, TypedBroadcasts, WebSocketConnection, WebSocketEvent,
+    WebSocketFrame,
 };
 // On wasm32 the tests run in Node and in Chrome under wasm-bindgen-test.
 #[cfg(target_arch = "wasm32")]
@@ -46,6 +47,9 @@ fn the_public_types_are_send_and_sync() {
     send_sync::<RealtimeError>();
     send_sync::<RealtimeServerLogLevel>();
     send_sync::<StatusChanges>();
+    // A type that is neither `Send` nor `Sync` as the event type.
+    send_sync::<TypedBroadcastMessage<std::rc::Rc<()>>>();
+    send_sync::<TypedBroadcasts<std::rc::Rc<()>>>();
     // tokio-tungstenite opens sockets over TCP, which wasm32 does not have.
     #[cfg(not(target_arch = "wasm32"))]
     send_sync::<supabase_realtime::TungsteniteTransport>();

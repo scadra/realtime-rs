@@ -46,8 +46,8 @@ mod shell;
 mod status;
 mod transport;
 
-pub use broadcast::{BroadcastEvent, BroadcastMessage, BroadcastPayload};
-pub use channel::{Broadcasts, ChannelStatusChanges, RealtimeChannel};
+pub use broadcast::{BroadcastEvent, BroadcastMessage, BroadcastPayload, TypedBroadcastMessage};
+pub use channel::{Broadcasts, ChannelStatusChanges, RealtimeChannel, TypedBroadcasts};
 pub use client::{Heartbeats, RealtimeClient, RealtimeClientBuilder, StatusChanges};
 pub use error::{ErrorKind, RealtimeError, Result};
 pub use futures_core;

@@ -1,6 +1,8 @@
 //! The broadcasts a channel receives, as supabase-swift's
 //! `BroadcastMessage`.
 
+use std::{fmt, marker::PhantomData};
+
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
@@ -47,6 +49,69 @@ use crate::{
 pub trait BroadcastEvent {
     /// The broadcast event name on the wire.
     const EVENT: &'static str;
+}
+
+/// A [`BroadcastMessage`] of the event of `T`, from
+/// [`RealtimeChannel::broadcasts_of`](crate::RealtimeChannel::broadcasts_of).
+/// [`TypedBroadcastMessage::payload`] decodes it.
+///
+/// The client does not decode the payload before it delivers the message,
+/// so a payload that does not decode never drops the message or ends the
+/// stream: [`TypedBroadcastMessage::payload`] fails at the call instead.
+pub struct TypedBroadcastMessage<T> {
+    raw: BroadcastMessage,
+    // No `T` is stored, so the message is `Send` and `Sync` for any `T`.
+    event: PhantomData<fn() -> T>,
+}
+
+impl<T> TypedBroadcastMessage<T> {
+    /// `raw`, read as a message of the event of `T`.
+    pub(crate) fn new(raw: BroadcastMessage) -> Self {
+        TypedBroadcastMessage {
+            raw,
+            event: PhantomData,
+        }
+    }
+
+    /// The message as the server sent it.
+    pub fn raw(&self) -> &BroadcastMessage {
+        &self.raw
+    }
+
+    /// The message as the server sent it, which this one wraps.
+    pub fn into_raw(self) -> BroadcastMessage {
+        self.raw
+    }
+}
+
+impl<T> TypedBroadcastMessage<T>
+where
+    T: DeserializeOwned,
+{
+    /// Decodes the payload as `T`, as [`BroadcastMessage::decode`].
+    ///
+    /// Fails with [`ErrorKind::Decoding`](crate::ErrorKind::Decoding) when
+    /// the payload does not decode as `T`.
+    pub fn payload(&self) -> Result<T> {
+        self.raw.decode()
+    }
+}
+
+impl<T> Clone for TypedBroadcastMessage<T> {
+    fn clone(&self) -> Self {
+        TypedBroadcastMessage {
+            raw: self.raw.clone(),
+            event: PhantomData,
+        }
+    }
+}
+
+impl<T> fmt::Debug for TypedBroadcastMessage<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TypedBroadcastMessage")
+            .field("raw", &self.raw)
+            .finish()
+    }
 }
 
 /// The event of `T`, after a warning if it is `"*"`. The name is still

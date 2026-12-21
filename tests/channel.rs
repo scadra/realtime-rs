@@ -872,8 +872,8 @@ async fn fails_a_broadcast_of_raw_bytes_on_a_channel_that_is_not_subscribed() {
     assert_eq!(error.kind(), ErrorKind::NotSubscribed);
 }
 
-/// A position, as an app sends it in a typed broadcast.
-#[derive(serde::Serialize)]
+/// A position, as an app sends and reads it in a typed broadcast.
+#[derive(Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 struct Cursor {
     x: i32,
 }
@@ -894,4 +894,57 @@ async fn sends_a_typed_broadcast_as_the_event_of_its_type() {
     expected.extend_from_slice(b"12realtime:room:lobbycursor");
     expected.extend_from_slice(br#"{"x":1}"#);
     assert_eq!(read_binary(&mut socket).await, expected);
+}
+
+#[tokio::test]
+async fn streams_the_typed_broadcasts_of_the_event_of_a_type() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let mut cursors = channel.broadcasts_of::<Cursor>();
+    let (subscribed, mut socket) = tokio::join!(channel.subscribe(), accept_and_confirm(&server));
+    subscribed.unwrap();
+    broadcast(&mut socket, "chat", json!({})).await;
+    broadcast(&mut socket, "cursor", json!({"x": 1})).await;
+    let message = timeout(WAIT, cursors.next()).await.unwrap().unwrap();
+    assert_eq!(message.payload().unwrap(), Cursor { x: 1 });
+}
+
+#[tokio::test]
+async fn keeps_streaming_after_a_typed_broadcast_that_does_not_decode() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let mut cursors = channel.broadcasts_of::<Cursor>();
+    let (subscribed, mut socket) = tokio::join!(channel.subscribe(), accept_and_confirm(&server));
+    subscribed.unwrap();
+    broadcast(&mut socket, "cursor", json!({"y": 1})).await;
+    broadcast(&mut socket, "cursor", json!({"x": 2})).await;
+    let first = timeout(WAIT, cursors.next()).await.unwrap().unwrap();
+    let second = timeout(WAIT, cursors.next()).await.unwrap().unwrap();
+    assert_eq!(
+        (
+            first.payload().unwrap_err().kind(),
+            second.payload().unwrap()
+        ),
+        (ErrorKind::Decoding, Cursor { x: 2 })
+    );
+}
+
+#[tokio::test]
+async fn streams_the_typed_broadcasts_of_a_type_as_a_stream() {
+    use futures_util::StreamExt;
+
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let mut cursors = channel.broadcasts_of::<Cursor>();
+    let (subscribed, mut socket) = tokio::join!(channel.subscribe(), accept_and_confirm(&server));
+    subscribed.unwrap();
+    broadcast(&mut socket, "cursor", json!({"x": 3})).await;
+    let message = timeout(WAIT, StreamExt::next(&mut cursors))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(message.payload().unwrap(), Cursor { x: 3 });
 }

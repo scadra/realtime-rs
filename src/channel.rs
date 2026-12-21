@@ -3,18 +3,20 @@
 
 use std::{
     fmt,
+    marker::PhantomData,
     pin::Pin,
     sync::{Arc, Mutex, PoisonError, Weak},
     task::{Context, Poll},
 };
 
 use futures_core::Stream;
-use serde::Serialize;
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{
     BroadcastEvent, BroadcastMessage, RealtimeChannelStatus, RealtimeError, Result,
+    TypedBroadcastMessage,
     broadcast::checked_event,
     client::{Inner, wait},
     machine::{ChannelId, Outcome, WaiterId},
@@ -254,6 +256,48 @@ impl RealtimeChannel {
         }
     }
 
+    /// The broadcasts of the event of `T` on the channel from now, as
+    /// [`RealtimeChannel::broadcasts`] of
+    /// [`BroadcastEvent::EVENT`](crate::BroadcastEvent::EVENT). Each message
+    /// decodes as `T` with [`TypedBroadcastMessage::payload`]. An event of
+    /// `"*"` logs a warning, and streams every broadcast.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # async fn run() -> supabase_realtime::Result<()> {
+    /// use serde::Deserialize;
+    /// use supabase_realtime::{BroadcastEvent, RealtimeClient};
+    ///
+    /// #[derive(Deserialize)]
+    /// struct Cursor {
+    ///     x: f64,
+    /// }
+    ///
+    /// impl BroadcastEvent for Cursor {
+    ///     const EVENT: &'static str = "cursor";
+    /// }
+    ///
+    /// let client = RealtimeClient::new("https://abc.supabase.co/realtime/v1", "anon-key")?;
+    /// let channel = client.channel("room:lobby");
+    /// let mut cursors = channel.broadcasts_of::<Cursor>();
+    /// channel.subscribe().await?;
+    /// while let Some(message) = cursors.next().await {
+    ///     println!("{}", message.payload()?.x);
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn broadcasts_of<T>(&self) -> TypedBroadcasts<T>
+    where
+        T: BroadcastEvent + DeserializeOwned,
+    {
+        TypedBroadcasts {
+            messages: self.broadcasts(checked_event::<T>()),
+            event: PhantomData,
+        }
+    }
+
     /// Joins the topic, and returns once the server confirms the join.
     ///
     /// The client connects first when it is not connected. A call while the
@@ -384,6 +428,40 @@ impl Broadcasts {
     /// client is gone.
     pub async fn next(&mut self) -> Option<BroadcastMessage> {
         self.messages.recv().await
+    }
+}
+
+/// The broadcasts of the event of `T` on a [`RealtimeChannel`], from
+/// [`RealtimeChannel::broadcasts_of`].
+pub struct TypedBroadcasts<T> {
+    messages: Broadcasts,
+    // No `T` is stored, so the stream is `Send` and `Sync` for any `T`.
+    event: PhantomData<fn() -> T>,
+}
+
+impl<T> TypedBroadcasts<T> {
+    /// The next broadcast, or `None` once the channel is removed or the
+    /// client is gone.
+    pub async fn next(&mut self) -> Option<TypedBroadcastMessage<T>> {
+        self.messages.next().await.map(TypedBroadcastMessage::new)
+    }
+}
+
+impl<T> fmt::Debug for TypedBroadcasts<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TypedBroadcasts")
+            .field("messages", &self.messages)
+            .finish()
+    }
+}
+
+impl<T> Stream for TypedBroadcasts<T> {
+    type Item = TypedBroadcastMessage<T>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        Pin::new(&mut self.messages)
+            .poll_next(cx)
+            .map(|message| message.map(TypedBroadcastMessage::new))
     }
 }
 
