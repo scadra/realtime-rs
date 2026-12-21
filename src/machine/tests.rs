@@ -13,6 +13,7 @@ use crate::{
     ErrorKind, RealtimeChannelStatus, RealtimeClientStatus, RealtimeError, protocol::Message,
 };
 
+mod broadcast;
 mod channel_loss;
 mod connection;
 mod heartbeat;

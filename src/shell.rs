@@ -444,6 +444,7 @@ impl Shell {
             // `remove_channel` the entry is already gone.
             Effect::FinishChannel(channel) => self.registry().finish(channel),
             Effect::FetchAccessToken { generation } => self.fetch_access_token(generation),
+            Effect::Deliver(channel, delivery) => self.registry().deliver(channel, delivery),
         }
     }
 

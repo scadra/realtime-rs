@@ -5,10 +5,10 @@
 use std::future::Future;
 
 use supabase_realtime::{
-    ChannelStatusChanges, ErrorKind, HeartbeatEvent, Heartbeats, RealtimeChannel,
-    RealtimeChannelStatus, RealtimeClient, RealtimeClientBuilder, RealtimeClientStatus,
-    RealtimeError, RealtimeServerLogLevel, StatusChanges, WebSocketConnection, WebSocketEvent,
-    WebSocketFrame,
+    BroadcastMessage, BroadcastPayload, Broadcasts, ChannelStatusChanges, ErrorKind,
+    HeartbeatEvent, Heartbeats, RealtimeChannel, RealtimeChannelStatus, RealtimeClient,
+    RealtimeClientBuilder, RealtimeClientStatus, RealtimeError, RealtimeServerLogLevel,
+    StatusChanges, WebSocketConnection, WebSocketEvent, WebSocketFrame,
 };
 // On wasm32 the tests run in Node and in Chrome under wasm-bindgen-test.
 #[cfg(target_arch = "wasm32")]
@@ -31,6 +31,9 @@ where
 
 #[test]
 fn the_public_types_are_send_and_sync() {
+    send_sync::<BroadcastMessage>();
+    send_sync::<BroadcastPayload>();
+    send_sync::<Broadcasts>();
     send_sync::<ChannelStatusChanges>();
     send_sync::<ErrorKind>();
     send_sync::<HeartbeatEvent>();

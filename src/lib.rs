@@ -33,6 +33,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod broadcast;
 mod channel;
 mod client;
 mod endpoint;
@@ -45,12 +46,18 @@ mod shell;
 mod status;
 mod transport;
 
-pub use channel::{ChannelStatusChanges, RealtimeChannel};
+pub use broadcast::{BroadcastMessage, BroadcastPayload};
+pub use channel::{Broadcasts, ChannelStatusChanges, RealtimeChannel};
 pub use client::{Heartbeats, RealtimeClient, RealtimeClientBuilder, StatusChanges};
 pub use error::{ErrorKind, RealtimeError, Result};
 pub use futures_core;
 pub use heartbeat::HeartbeatEvent;
 pub use log_level::RealtimeServerLogLevel;
+/// The `serde_json` version of [`BroadcastPayload::Json`].
+///
+/// Its `Value` is part of this crate's API: a move to a new `serde_json`
+/// major version is a major release of this crate.
+pub use serde_json;
 pub use status::{RealtimeChannelStatus, RealtimeClientStatus};
 // tokio-tungstenite opens sockets over TCP, which wasm32 does not have.
 #[cfg(not(target_arch = "wasm32"))]

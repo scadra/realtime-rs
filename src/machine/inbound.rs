@@ -1,13 +1,13 @@
 //! The messages the server sends, as supabase-swift's
 //! `RealtimeCore+Inbound.swift`.
 
-use super::{ChannelId, Effect, Machine};
-use crate::protocol::Message;
+use super::{ChannelId, Delivery, Effect, Machine};
+use crate::{BroadcastMessage, protocol::Message};
 
 impl Machine {
     /// Routes a message from the server: heartbeat replies on the `phoenix`
-    /// topic, then the close, the error and the join reply of a channel.
-    /// Every other message is dropped until its issue.
+    /// topic, then the close, the error and the join reply of a channel,
+    /// then the frames of a live channel.
     pub(super) fn receive(&mut self, message: Message) -> Vec<Effect> {
         if message.topic == "phoenix" {
             return self.receive_heartbeat_reply(&message);
@@ -16,19 +16,37 @@ impl Machine {
             "phx_close" => self.receive_close(&message),
             "phx_error" => self.receive_channel_error(&message),
             "phx_reply" => self.receive_join_reply(&message),
+            _ => self.receive_frame(message),
+        }
+    }
+
+    /// Routes a frame to the live channel of its topic: a broadcast goes to
+    /// its streams. A frame for a topic with no live channel, or whose
+    /// event is not handled yet, is dropped.
+    fn receive_frame(&mut self, message: Message) -> Vec<Effect> {
+        let Some(channel) = self.routed_channel(&message.topic, None) else {
+            tracing::debug!(
+                "Dropping '{}' for unknown topic '{}'",
+                message.event,
+                message.topic
+            );
+            return Vec::new();
+        };
+        match message.event.as_str() {
+            "broadcast" => {
+                let topic = super::topic(&message.topic).to_owned();
+                let Some(broadcast) = BroadcastMessage::from_text(message.payload) else {
+                    tracing::debug!("Dropping a broadcast without an event on '{topic}'");
+                    return Vec::new();
+                };
+                vec![Effect::Deliver(channel, Delivery::Broadcast(broadcast))]
+            }
             _ => {
-                match self.routed_channel(&message.topic, None) {
-                    Some(_) => tracing::debug!(
-                        "Dropping '{}' on '{}': unhandled event type",
-                        message.event,
-                        super::topic(&message.topic)
-                    ),
-                    None => tracing::debug!(
-                        "Dropping '{}' for unknown topic '{}'",
-                        message.event,
-                        message.topic
-                    ),
-                }
+                tracing::debug!(
+                    "Dropping '{}' on '{}': unhandled event type",
+                    message.event,
+                    super::topic(&message.topic)
+                );
                 Vec::new()
             }
         }

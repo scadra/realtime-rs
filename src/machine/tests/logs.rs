@@ -170,9 +170,9 @@ fn logs_a_frame_whose_join_ref_names_no_channel() {
 #[test]
 fn logs_an_event_for_a_topic_without_a_channel() {
     let mut harness = Harness::connected(SocketId(1));
-    let logs = logs_of(|| harness.handle(server_message(None, None, "broadcast", json!({}))));
+    let logs = logs_of(|| harness.handle(server_message(None, None, "presence", json!({}))));
     assert!(
-        logs.contains("Dropping 'broadcast' for unknown topic 'realtime:room:lobby'"),
+        logs.contains("Dropping 'presence' for unknown topic 'realtime:room:lobby'"),
         "{logs}"
     );
 }
@@ -180,9 +180,19 @@ fn logs_an_event_for_a_topic_without_a_channel() {
 #[test]
 fn logs_an_event_it_does_not_handle_yet_on_a_channel() {
     let mut harness = Harness::subscribed(SocketId(1));
+    let logs = logs_of(|| harness.handle(server_message(None, None, "presence", json!({}))));
+    assert!(
+        logs.contains("Dropping 'presence' on 'room:lobby': unhandled event type"),
+        "{logs}"
+    );
+}
+
+#[test]
+fn logs_a_broadcast_without_an_event() {
+    let mut harness = Harness::subscribed(SocketId(1));
     let logs = logs_of(|| harness.handle(server_message(None, None, "broadcast", json!({}))));
     assert!(
-        logs.contains("Dropping 'broadcast' on 'room:lobby': unhandled event type"),
+        logs.contains("Dropping a broadcast without an event on 'room:lobby'"),
         "{logs}"
     );
 }

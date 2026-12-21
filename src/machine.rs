@@ -22,7 +22,8 @@ use std::{
 };
 
 use crate::{
-    HeartbeatEvent, RealtimeChannelStatus, RealtimeClientStatus, RealtimeError, protocol::Message,
+    BroadcastMessage, HeartbeatEvent, RealtimeChannelStatus, RealtimeClientStatus, RealtimeError,
+    protocol::Message,
 };
 
 use token::{TokenFetchResult, Tokens};
@@ -250,6 +251,15 @@ pub(crate) enum Effect {
         /// The fetch.
         generation: u64,
     },
+    /// Hands `Delivery` to the streams of a channel.
+    Deliver(ChannelId, Delivery),
+}
+
+/// One element for the streams of a channel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Delivery {
+    /// A broadcast, for the streams of its event.
+    Broadcast(BroadcastMessage),
 }
 
 /// The state of the connection.

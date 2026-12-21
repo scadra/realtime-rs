@@ -12,7 +12,7 @@ use futures_core::Stream;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{
-    RealtimeChannelStatus, RealtimeError, Result,
+    BroadcastMessage, RealtimeChannelStatus, RealtimeError, Result,
     client::{Inner, wait},
     machine::{ChannelId, Outcome, WaiterId},
     shell::Input,
@@ -110,6 +110,37 @@ impl RealtimeChannel {
             client.registry().subscribe(self, subscriber);
         }
         ChannelStatusChanges { changes }
+    }
+
+    /// The broadcasts of `event` on the channel from now, or of every event
+    /// for `"*"`. Event names match exactly, case included. The stream keeps
+    /// every message until it is read. It ends once the channel is removed
+    /// or the client is gone, and at once on a removed channel.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # async fn run() -> supabase_realtime::Result<()> {
+    /// use supabase_realtime::{BroadcastPayload, RealtimeClient};
+    ///
+    /// let client = RealtimeClient::new("https://abc.supabase.co/realtime/v1", "anon-key")?;
+    /// let channel = client.channel("room:lobby");
+    /// let mut cursors = channel.broadcasts("cursor");
+    /// channel.subscribe().await?;
+    /// while let Some(message) = cursors.next().await {
+    ///     if let BroadcastPayload::Json(cursor) = message.payload() {
+    ///         println!("{cursor}");
+    ///     }
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn broadcasts(&self, event: impl Into<String>) -> Broadcasts {
+        let (subscriber, messages) = mpsc::unbounded_channel();
+        if let Some(client) = self.inner.client.upgrade() {
+            client.registry().listen(self, event.into(), subscriber);
+        }
+        Broadcasts { messages }
     }
 
     /// Joins the topic, and returns once the server confirms the join.
@@ -227,6 +258,29 @@ impl ChannelStatusChanges {
     /// is gone.
     pub async fn next(&mut self) -> Option<RealtimeChannelStatus> {
         self.changes.recv().await
+    }
+}
+
+/// The broadcasts of an event on a [`RealtimeChannel`], from
+/// [`RealtimeChannel::broadcasts`].
+#[derive(Debug)]
+pub struct Broadcasts {
+    messages: mpsc::UnboundedReceiver<BroadcastMessage>,
+}
+
+impl Broadcasts {
+    /// The next broadcast, or `None` once the channel is removed or the
+    /// client is gone.
+    pub async fn next(&mut self) -> Option<BroadcastMessage> {
+        self.messages.recv().await
+    }
+}
+
+impl Stream for Broadcasts {
+    type Item = BroadcastMessage;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.messages.poll_recv(cx)
     }
 }
 

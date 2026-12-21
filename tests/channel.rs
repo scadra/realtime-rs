@@ -11,7 +11,9 @@ use std::time::Duration;
 use common::{Server, ServerSocket, WAIT, read_close, read_text};
 use futures_util::SinkExt;
 use serde_json::{Value, json};
-use supabase_realtime::{ErrorKind, RealtimeChannelStatus, RealtimeClient, RealtimeClientStatus};
+use supabase_realtime::{
+    BroadcastPayload, ErrorKind, RealtimeChannelStatus, RealtimeClient, RealtimeClientStatus,
+};
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -568,4 +570,92 @@ async fn stores_the_token_of_the_callback_once_set_auth_none_returns() {
     client.set_auth(None).await;
     let join = join_of(&server, &client.channel("room:lobby")).await;
     assert_eq!(join[4]["access_token"], json!("user-jwt"));
+}
+
+/// Sends a text broadcast of `event` with `payload` on `room:lobby`.
+async fn broadcast(socket: &mut ServerSocket, event: &str, payload: Value) {
+    let message = json!([
+        null,
+        null,
+        "realtime:room:lobby",
+        "broadcast",
+        {"type": "broadcast", "event": event, "payload": payload}
+    ]);
+    socket
+        .send(Message::text(message.to_string()))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn streams_the_broadcasts_of_an_event() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let mut cursors = channel.broadcasts("cursor");
+    let (subscribed, mut socket) = tokio::join!(channel.subscribe(), accept_and_confirm(&server));
+    subscribed.unwrap();
+    broadcast(&mut socket, "cursor", json!({"x": 1})).await;
+    let message = timeout(WAIT, cursors.next()).await.unwrap().unwrap();
+    assert_eq!(
+        (message.event(), message.payload()),
+        ("cursor", &BroadcastPayload::Json(json!({"x": 1})))
+    );
+}
+
+#[tokio::test]
+async fn streams_no_broadcast_of_another_event() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let mut cursors = channel.broadcasts("cursor");
+    let (subscribed, mut socket) = tokio::join!(channel.subscribe(), accept_and_confirm(&server));
+    subscribed.unwrap();
+    broadcast(&mut socket, "Cursor", json!({})).await;
+    broadcast(&mut socket, "cursor", json!({"x": 2})).await;
+    let message = timeout(WAIT, cursors.next()).await.unwrap().unwrap();
+    assert_eq!(
+        message.payload(),
+        &BroadcastPayload::Json(json!({"x": 2})),
+        "{message:?}"
+    );
+}
+
+#[tokio::test]
+async fn streams_the_broadcasts_of_every_event_for_a_star() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let mut every = channel.broadcasts("*");
+    let (subscribed, mut socket) = tokio::join!(channel.subscribe(), accept_and_confirm(&server));
+    subscribed.unwrap();
+    broadcast(&mut socket, "cursor", json!({})).await;
+    broadcast(&mut socket, "chat", json!({})).await;
+    let first = timeout(WAIT, every.next()).await.unwrap().unwrap();
+    let second = timeout(WAIT, every.next()).await.unwrap().unwrap();
+    assert_eq!((first.event(), second.event()), ("cursor", "chat"));
+}
+
+#[tokio::test]
+async fn ends_the_broadcasts_of_a_removed_channel() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let mut cursors = channel.broadcasts("cursor");
+    client.remove_channel(&channel).await;
+    assert_eq!(timeout(WAIT, cursors.next()).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn ends_at_once_the_broadcasts_asked_of_a_removed_channel() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    client.remove_channel(&channel).await;
+    assert_eq!(
+        timeout(WAIT, channel.broadcasts("cursor").next())
+            .await
+            .unwrap(),
+        None
+    );
 }

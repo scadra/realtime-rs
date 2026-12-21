@@ -17,9 +17,10 @@ use futures_util::future::join_all;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{
-    ErrorKind, HeartbeatEvent, RealtimeChannel, RealtimeChannelStatus, RealtimeClientStatus,
-    RealtimeError, RealtimeServerLogLevel, Result, WebSocketTransport, endpoint,
-    machine::{AccessToken, ChannelId, Options, Outcome, WaiterId},
+    BroadcastMessage, ErrorKind, HeartbeatEvent, RealtimeChannel, RealtimeChannelStatus,
+    RealtimeClientStatus, RealtimeError, RealtimeServerLogLevel, Result, WebSocketTransport,
+    endpoint,
+    machine::{AccessToken, ChannelId, Delivery, Options, Outcome, WaiterId},
     shell::{self, Input, Shell},
 };
 
@@ -97,10 +98,12 @@ pub(crate) struct Registry {
     last_id: u64,
 }
 
-/// A live channel and the subscribers of its status.
+/// A live channel, the subscribers of its status, and those of its
+/// broadcasts with the event each one listens to.
 struct Registered {
     channel: RealtimeChannel,
     subscribers: Vec<mpsc::UnboundedSender<RealtimeChannelStatus>>,
+    broadcasts: Vec<(String, mpsc::UnboundedSender<BroadcastMessage>)>,
 }
 
 impl Registry {
@@ -124,6 +127,52 @@ impl Registry {
             if subscriber.send(entry.channel.status()).is_ok() {
                 entry.subscribers.push(subscriber);
             }
+        }
+    }
+
+    /// Adds `subscriber` to the broadcasts of `event` on `channel`, or of
+    /// every event for `"*"`. A spent channel drops it, which ends its
+    /// stream.
+    pub(crate) fn listen(
+        &mut self,
+        channel: &RealtimeChannel,
+        event: String,
+        subscriber: mpsc::UnboundedSender<BroadcastMessage>,
+    ) {
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.channel.is(channel))
+        {
+            // A stream whose consumer is gone leaves here too, so a quiet
+            // channel does not keep them.
+            entry
+                .broadcasts
+                .retain(|(_, subscriber)| !subscriber.is_closed());
+            entry.broadcasts.push((event, subscriber));
+        }
+    }
+
+    /// Hands `delivery` to the streams of the live channel `id` it belongs
+    /// to. Event names match exactly, case included, as the server sends
+    /// them.
+    pub(crate) fn deliver(&mut self, id: ChannelId, delivery: Delivery) {
+        let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.channel.id() == id)
+        else {
+            return;
+        };
+        match delivery {
+            // A stream whose consumer is gone is dropped, whatever its event.
+            Delivery::Broadcast(message) => entry.broadcasts.retain(|(event, subscriber)| {
+                if event == "*" || event == message.event() {
+                    subscriber.send(message.clone()).is_ok()
+                } else {
+                    !subscriber.is_closed()
+                }
+            }),
         }
     }
 
@@ -283,6 +332,7 @@ impl RealtimeClient {
         registry.entries.push(Registered {
             channel: channel.clone(),
             subscribers: Vec::new(),
+            broadcasts: Vec::new(),
         });
         let _ = self.inner.inbox.send(Input::ChannelCreated(id));
         channel
@@ -340,10 +390,10 @@ impl RealtimeClient {
     }
 
     /// Unsubscribes from and removes `channel`, ending every stream of its
-    /// status.
+    /// status and of its broadcasts.
     ///
     /// The channel is removed before the call first waits: its status reads
-    /// [`RealtimeChannelStatus::Unsubscribed`], its status streams end, and
+    /// [`RealtimeChannelStatus::Unsubscribed`], its streams end, and
     /// [`RealtimeChannel::subscribe`] fails with
     /// [`ErrorKind::ChannelRemoved`]. A subscribe in flight fails the same
     /// way. A subscribed or joining channel then leaves the topic, and the
@@ -804,5 +854,57 @@ mod tests {
             });
         let debug = format!("{builder:?}");
         assert!(debug.contains("access_token_callback: true"), "{debug}");
+    }
+
+    /// A registry with one channel, and that channel.
+    fn registry_with_a_channel() -> (Registry, RealtimeChannel) {
+        let channel = RealtimeChannel::new(
+            ChannelId(1),
+            "room:lobby".to_owned(),
+            std::sync::Weak::new(),
+        );
+        let mut registry = Registry::default();
+        registry.entries.push(Registered {
+            channel: channel.clone(),
+            subscribers: Vec::new(),
+            broadcasts: Vec::new(),
+        });
+        (registry, channel)
+    }
+
+    /// A broadcast of `event`.
+    fn broadcast(event: &str) -> Delivery {
+        Delivery::Broadcast(BroadcastMessage {
+            event: event.to_owned(),
+            payload: crate::BroadcastPayload::Json(serde_json::Value::Null),
+        })
+    }
+
+    #[test]
+    fn forgets_a_dropped_broadcast_stream_once_another_is_asked() {
+        let (mut registry, channel) = registry_with_a_channel();
+        let (dropped, _) = mpsc::unbounded_channel();
+        registry.listen(&channel, "cursor".to_owned(), dropped);
+        let (kept, _messages) = mpsc::unbounded_channel();
+        registry.listen(&channel, "cursor".to_owned(), kept);
+        assert_eq!(registry.entries[0].broadcasts.len(), 1);
+    }
+
+    #[test]
+    fn forgets_a_dropped_broadcast_stream_of_another_event_on_a_delivery() {
+        let (mut registry, channel) = registry_with_a_channel();
+        let (dropped, _) = mpsc::unbounded_channel();
+        registry.listen(&channel, "chat".to_owned(), dropped);
+        registry.deliver(ChannelId(1), broadcast("cursor"));
+        assert!(registry.entries[0].broadcasts.is_empty());
+    }
+
+    #[test]
+    fn keeps_a_broadcast_stream_of_another_event_on_a_delivery() {
+        let (mut registry, channel) = registry_with_a_channel();
+        let (kept, _messages) = mpsc::unbounded_channel();
+        registry.listen(&channel, "chat".to_owned(), kept);
+        registry.deliver(ChannelId(1), broadcast("cursor"));
+        assert_eq!(registry.entries[0].broadcasts.len(), 1);
     }
 }
