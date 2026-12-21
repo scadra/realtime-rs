@@ -9,6 +9,8 @@ use std::{
 };
 
 use futures_core::Stream;
+use serde::Serialize;
+use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{
@@ -141,6 +143,61 @@ impl RealtimeChannel {
             client.registry().listen(self, event.into(), subscriber);
         }
         Broadcasts { messages }
+    }
+
+    /// Sends `payload` to the channel's subscribers as the broadcast
+    /// `event`, in a binary frame, and returns once the frame is queued for
+    /// the socket.
+    ///
+    /// The channel must be subscribed. Fails with
+    /// [`ErrorKind::NotSubscribed`](crate::ErrorKind::NotSubscribed)
+    /// otherwise, and nothing is kept to send later; with
+    /// [`ErrorKind::InvalidRequest`](crate::ErrorKind::InvalidRequest) when
+    /// `payload` does not serialize as a JSON object; and with
+    /// [`ErrorKind::ChannelRemoved`](crate::ErrorKind::ChannelRemoved) on a
+    /// removed channel; and with
+    /// [`ErrorKind::NotConnected`](crate::ErrorKind::NotConnected) once the
+    /// client is gone. A lost connection drops the frames still queued.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # async fn run() -> supabase_realtime::Result<()> {
+    /// use serde_json::json;
+    /// use supabase_realtime::RealtimeClient;
+    ///
+    /// let client = RealtimeClient::new("https://abc.supabase.co/realtime/v1", "anon-key")?;
+    /// let channel = client.channel("room:lobby");
+    /// channel.subscribe().await?;
+    /// channel.broadcast("cursor", &json!({"x": 1, "y": 2})).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn broadcast<T>(&self, event: impl Into<String>, payload: &T) -> Result<()>
+    where
+        T: Serialize + ?Sized,
+    {
+        let object = match serde_json::to_value(payload) {
+            Ok(Value::Object(object)) => object,
+            Ok(_) => return Err(RealtimeError::not_a_json_object()),
+            Err(error) => return Err(RealtimeError::not_a_json_object().with_source(error)),
+        };
+        let event = event.into();
+        let outcome = self
+            .wait_for(|waiter, reply| Input::Broadcast {
+                channel: self.inner.id,
+                event,
+                payload: object,
+                waiter,
+                reply,
+            })
+            .await;
+        match outcome {
+            Some(Outcome::Success) => Ok(()),
+            Some(Outcome::Failure(error)) => Err(error),
+            Some(Outcome::Cancelled) => Err(RealtimeError::cancelled()),
+            None => Err(RealtimeError::client_released()),
+        }
     }
 
     /// Joins the topic, and returns once the server confirms the join.

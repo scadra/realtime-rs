@@ -140,6 +140,17 @@ impl supabase_realtime::WebSocketSink for HangingSink {
     }
 }
 
+/// The next binary frame the server reads on `socket`.
+pub async fn read_binary(socket: &mut ServerSocket) -> Vec<u8> {
+    loop {
+        match timeout(WAIT, socket.next()).await.expect("a frame") {
+            Some(Ok(Message::Binary(data))) => return data.to_vec(),
+            Some(Ok(_)) => {}
+            other => panic!("the socket ended: {other:?}"),
+        }
+    }
+}
+
 /// The next text frame the server reads on `socket`, as JSON.
 pub async fn read_text(socket: &mut ServerSocket) -> Value {
     loop {

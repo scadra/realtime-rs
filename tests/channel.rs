@@ -8,7 +8,7 @@ mod common;
 
 use std::time::Duration;
 
-use common::{Server, ServerSocket, WAIT, read_close, read_text};
+use common::{Server, ServerSocket, WAIT, read_binary, read_close, read_text};
 use futures_util::SinkExt;
 use serde_json::{Value, json};
 use supabase_realtime::{
@@ -731,5 +731,81 @@ async fn streams_the_raw_bytes_of_a_binary_broadcast() {
         message.payload(),
         &BroadcastPayload::Binary(vec![0xDE, 0xAD]),
         "{message:?}"
+    );
+}
+
+#[tokio::test]
+async fn sends_a_broadcast_as_a_binary_frame() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let (subscribed, mut socket) = tokio::join!(channel.subscribe(), accept_and_confirm(&server));
+    subscribed.unwrap();
+    channel.broadcast("cursor", &json!({"x": 1})).await.unwrap();
+    let mut expected = vec![3, 1, 1, 19, 6, 0, 1];
+    expected.extend_from_slice(b"12realtime:room:lobbycursor");
+    expected.extend_from_slice(br#"{"x":1}"#);
+    assert_eq!(read_binary(&mut socket).await, expected);
+}
+
+#[tokio::test]
+async fn fails_a_broadcast_on_a_channel_that_is_not_subscribed() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let error = client
+        .channel("room:lobby")
+        .broadcast("cursor", &json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (error.kind(), error.is_retryable()),
+        (ErrorKind::NotSubscribed, false)
+    );
+}
+
+#[tokio::test]
+async fn fails_a_broadcast_whose_payload_is_not_a_json_object() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let error = client
+        .channel("room:lobby")
+        .broadcast("cursor", &[1, 2])
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (error.kind(), error.message()),
+        (
+            ErrorKind::InvalidRequest,
+            "the payload does not encode as a JSON object"
+        )
+    );
+}
+
+#[tokio::test]
+async fn fails_a_broadcast_on_a_removed_channel() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    client.remove_channel(&channel).await;
+    let error = channel.broadcast("cursor", &json!({})).await.unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::ChannelRemoved);
+}
+
+#[tokio::test]
+async fn fails_a_broadcast_whose_payload_does_not_serialize_with_the_serde_error() {
+    use std::{collections::BTreeMap, error::Error};
+
+    let server = Server::start().await;
+    let client = client(&server);
+    // A JSON object key must be a string, so a tuple key does not serialize.
+    let payload = BTreeMap::from([((1, 2), 3)]);
+    let error = client
+        .channel("room:lobby")
+        .broadcast("cursor", &payload)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (error.kind(), error.source().is_some()),
+        (ErrorKind::InvalidRequest, true)
     );
 }

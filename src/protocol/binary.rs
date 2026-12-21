@@ -1,5 +1,10 @@
 //! Binary frames of protocol 2.0.0, which carry broadcasts.
 //!
+//! A client push (kind 3):
+//! `[kind][join_ref_len][ref_len][topic_len][event_len][meta_len][encoding]`,
+//! then the join ref, the ref, the topic, the event, the metadata and the
+//! payload.
+//!
 //! A server broadcast (kind 4):
 //! `[kind][topic_len][event_len][meta_len][encoding]`, then the topic, the
 //! event, the metadata and the payload.
@@ -8,7 +13,10 @@
 
 use serde_json::{Map, Value};
 
-use super::DecodeError;
+use super::{DecodeError, EncodeError};
+
+/// The kind byte of a broadcast the client pushes.
+const USER_BROADCAST_PUSH: u8 = 3;
 
 /// The kind byte of a broadcast the server sends.
 const USER_BROADCAST: u8 = 4;
@@ -35,6 +43,46 @@ pub(crate) struct DecodedBroadcast {
     pub(crate) topic: String,
     pub(crate) event: String,
     pub(crate) payload: FramePayload,
+}
+
+/// Encodes a broadcast push with a JSON payload and no metadata. A header
+/// field over 255 bytes does not fit.
+pub(crate) fn encode_broadcast_push(
+    join_ref: &str,
+    ref_: &str,
+    topic: &str,
+    event: &str,
+    payload: &Map<String, Value>,
+) -> Result<Vec<u8>, EncodeError> {
+    let fields = [
+        join_ref.as_bytes(),
+        ref_.as_bytes(),
+        topic.as_bytes(),
+        event.as_bytes(),
+        &[],
+    ];
+    // A length is one byte, so a field longer than 255 bytes does not fit.
+    let mut lengths = [0u8; 5];
+    for (length, field) in lengths.iter_mut().zip(fields) {
+        *length = u8::try_from(field.len()).map_err(|_| {
+            EncodeError(format!(
+                "Binary frame header fields must not exceed {} bytes each.",
+                u8::MAX
+            ))
+        })?;
+    }
+    let fields_len: usize = fields.iter().map(|field| field.len()).sum();
+    // The payload is serialized into the frame, so its size is not known
+    // here.
+    let mut frame = Vec::with_capacity(7 + fields_len);
+    frame.push(USER_BROADCAST_PUSH);
+    frame.extend_from_slice(&lengths);
+    frame.push(ENCODING_JSON);
+    for field in fields {
+        frame.extend_from_slice(field);
+    }
+    serde_json::to_writer(&mut frame, payload).expect("a JSON object always serializes");
+    Ok(frame)
 }
 
 /// Decodes a broadcast the server sent. The metadata must be a JSON object,
@@ -141,6 +189,68 @@ mod tests {
     /// The error message of decoding `frame`.
     fn decode_error(frame: &[u8]) -> String {
         decode_binary(frame).unwrap_err().to_string()
+    }
+
+    /// A push with an empty JSON payload.
+    fn push(join_ref: &str, ref_: &str, topic: &str, event: &str) -> Result<Vec<u8>, EncodeError> {
+        encode_broadcast_push(join_ref, ref_, topic, event, &Map::new())
+    }
+
+    #[test]
+    fn encodes_a_json_push_byte_for_byte() {
+        let frame = encode_broadcast_push("1", "2", "t", "e", &object(json!({"a": 1}))).unwrap();
+        let mut expected = vec![3, 1, 1, 1, 1, 0, 1];
+        expected.extend_from_slice(b"12te");
+        expected.extend_from_slice(br#"{"a":1}"#);
+        assert_eq!(frame, expected);
+    }
+
+    #[test]
+    fn accepts_header_fields_of_255_bytes() {
+        let field = "x".repeat(255);
+        assert!(push(&field, &field, &field, &field).is_ok());
+    }
+
+    #[test]
+    fn rejects_header_fields_over_255_bytes() {
+        let long = "x".repeat(256);
+        let errors = [
+            push(&long, "2", "t", "e"),
+            push("1", &long, "t", "e"),
+            push("1", "2", &long, "e"),
+            push("1", "2", "t", &long),
+        ]
+        .map(|result| result.unwrap_err().to_string());
+        assert_eq!(
+            errors,
+            ["Binary frame header fields must not exceed 255 bytes each."; 4]
+        );
+    }
+
+    #[test]
+    fn counts_bytes_not_characters() {
+        // 128 characters of two bytes each: 256 bytes.
+        assert!(push("1", "2", "t", &"é".repeat(128)).is_err());
+    }
+
+    /// What the client pushes, the server sends back with the same fields.
+    #[test]
+    fn a_push_and_a_broadcast_carry_the_same_fields() {
+        let payload = object(json!({"text": "hi 🎉"}));
+        let pushed = encode_broadcast_push("", "", "realtime:room", "msg", &payload).unwrap();
+        // The server drops the refs: kind 4, no ref lengths.
+        let mut received = vec![USER_BROADCAST];
+        received.extend_from_slice(&pushed[3..7]);
+        received.extend_from_slice(&pushed[7..]);
+        let broadcast = decode_binary(&received).unwrap();
+        assert_eq!(
+            (
+                broadcast.topic.as_str(),
+                broadcast.event.as_str(),
+                broadcast.payload
+            ),
+            ("realtime:room", "msg", FramePayload::Json(payload))
+        );
     }
 
     #[test]

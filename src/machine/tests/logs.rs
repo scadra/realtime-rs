@@ -214,3 +214,21 @@ fn logs_a_binary_broadcast_for_a_topic_without_a_channel() {
         "{logs}"
     );
 }
+
+#[test]
+fn logs_a_broadcast_on_a_channel_that_is_not_subscribed() {
+    let mut harness = Harness::connected(SocketId(1));
+    harness.handle(super::subscribe(WaiterId(2)));
+    let logs = logs_of(|| {
+        harness.handle(Event::Broadcast {
+            channel: CHANNEL,
+            event: "cursor".to_owned(),
+            payload: serde_json::Map::new(),
+            waiter: WaiterId(3),
+        })
+    });
+    assert!(
+        logs.contains("Dropping broadcast 'cursor' for channel 'room:lobby': not subscribed"),
+        "{logs}"
+    );
+}

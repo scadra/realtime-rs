@@ -10,6 +10,7 @@
 mod connection;
 mod inbound;
 mod leave;
+mod push;
 mod subscribe;
 #[cfg(test)]
 mod tests;
@@ -20,6 +21,8 @@ use std::{
     fmt,
     time::Duration,
 };
+
+use serde_json::{Map, Value};
 
 use crate::{
     BroadcastMessage, HeartbeatEvent, RealtimeChannelStatus, RealtimeClientStatus, RealtimeError,
@@ -164,6 +167,17 @@ pub(crate) enum Event {
     TimerFired(TimerId),
     /// A caller stopped waiting.
     WaiterCancelled(WaiterId),
+    /// `broadcast` was called on a channel.
+    Broadcast {
+        /// The channel.
+        channel: ChannelId,
+        /// The event name.
+        event: String,
+        /// The JSON payload.
+        payload: Map<String, Value>,
+        /// The caller, which resumes once the frame is queued, or fails.
+        waiter: WaiterId,
+    },
     /// `subscribe` was called on a channel.
     Subscribe {
         /// The channel.
@@ -252,6 +266,20 @@ pub(crate) enum Effect {
     FetchAccessToken {
         /// The fetch.
         generation: u64,
+    },
+    /// Sends a broadcast as a binary frame on the current socket, after the
+    /// messages sent before.
+    SendBroadcast {
+        /// The `ref` of the channel's join.
+        join_ref: String,
+        /// The broadcast's own ref.
+        ref_: String,
+        /// The topic on the wire, with its `realtime:` prefix.
+        topic: String,
+        /// The event name.
+        event: String,
+        /// The JSON payload.
+        payload: Map<String, Value>,
     },
     /// Hands `Delivery` to the streams of a channel.
     Deliver(ChannelId, Delivery),
@@ -643,6 +671,12 @@ impl Machine {
             }
             Event::MessageReceived(message) => self.receive(message),
             Event::BinaryBroadcastReceived(broadcast) => self.receive_binary_broadcast(broadcast),
+            Event::Broadcast {
+                channel,
+                event,
+                payload,
+                waiter,
+            } => self.broadcast(channel, event, payload, waiter),
             Event::Subscribe {
                 channel,
                 topic,

@@ -24,8 +24,9 @@ pub enum ErrorKind {
     /// [`RealtimeClient`](crate::RealtimeClient) refused its configuration,
     /// such as a URL with no host. No client was created.
     InvalidConfiguration,
-    /// The transport cannot open the URL, such as a scheme it does not
-    /// support. Nothing was sent.
+    /// A request that cannot work: the transport cannot open the URL, such
+    /// as a scheme it does not support, or a payload to send is not a JSON
+    /// object. Nothing was sent.
     InvalidRequest,
     /// [`RealtimeClient::disconnect`](crate::RealtimeClient::disconnect)
     /// interrupted the call, or
@@ -50,6 +51,10 @@ pub enum ErrorKind {
     /// read with [`BroadcastMessage::decode`](crate::BroadcastMessage::decode).
     /// [`std::error::Error::source`] is the `serde_json` error.
     Decoding,
+    /// The channel is not subscribed, so it cannot send: call
+    /// [`RealtimeChannel::subscribe`](crate::RealtimeChannel::subscribe)
+    /// first.
+    NotSubscribed,
 }
 
 /// The server codes that a join reason starts with, after which a retry
@@ -284,6 +289,26 @@ impl RealtimeError {
             ErrorKind::Decoding,
             format!("broadcast \"{event}\" did not decode as {type_name}"),
         )
+    }
+
+    /// The error of a payload to send that does not serialize as a JSON
+    /// object.
+    pub(crate) fn not_a_json_object() -> Self {
+        RealtimeError::new(
+            ErrorKind::InvalidRequest,
+            "the payload does not encode as a JSON object",
+        )
+    }
+
+    /// The error of a send on a channel that is not subscribed.
+    pub(crate) fn not_subscribed() -> Self {
+        RealtimeError {
+            retry_override: Some(false),
+            ..RealtimeError::new(
+                ErrorKind::NotSubscribed,
+                "the channel is not subscribed: call `subscribe` first",
+            )
+        }
     }
 
     /// The error of a join that the server closed (`phx_close`).

@@ -8,7 +8,7 @@ use std::fmt;
 
 use serde_json::{Map, Value};
 
-pub(crate) use binary::{DecodedBroadcast, FramePayload, decode_binary};
+pub(crate) use binary::{DecodedBroadcast, FramePayload, decode_binary, encode_broadcast_push};
 pub(crate) use text::{decode_text, encode_text};
 
 /// One protocol message, whatever frame carried it. Its `Debug` hides the
@@ -39,6 +39,16 @@ impl fmt::Debug for Message {
             .field("event", &self.event)
             .field("payload", &payload)
             .finish()
+    }
+}
+
+/// A message that cannot be put in a frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct EncodeError(pub(crate) String);
+
+impl fmt::Display for EncodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
     }
 }
 

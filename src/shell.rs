@@ -13,6 +13,7 @@ use futures_util::{
     StreamExt,
     future::{AbortHandle, abortable},
 };
+use serde_json::{Map, Value};
 use tokio::sync::{self, mpsc, oneshot};
 
 use crate::{
@@ -129,6 +130,19 @@ pub(crate) enum Input {
         /// Where the outcome goes.
         reply: oneshot::Sender<Outcome>,
     },
+    /// `broadcast` was called on a channel.
+    Broadcast {
+        /// The channel.
+        channel: ChannelId,
+        /// The event name.
+        event: String,
+        /// The JSON payload.
+        payload: Map<String, Value>,
+        /// The caller.
+        waiter: WaiterId,
+        /// Where the outcome goes.
+        reply: oneshot::Sender<Outcome>,
+    },
     /// `subscribe` was called on a channel.
     Subscribe {
         /// The channel.
@@ -155,8 +169,8 @@ pub(crate) enum Input {
 
 /// The task that sends the frames of the installed socket, in order.
 struct Writer {
-    /// Its queue of text frames.
-    queue: mpsc::UnboundedSender<String>,
+    /// Its queue of frames.
+    queue: mpsc::UnboundedSender<WebSocketFrame>,
     /// Stops it; the frames still queued are dropped.
     task: AbortHandle,
 }
@@ -348,6 +362,21 @@ impl Shell {
                 self.waiters.insert(waiter, reply);
                 self.apply(Event::RemoveChannel { channel, waiter });
             }
+            Input::Broadcast {
+                channel,
+                event,
+                payload,
+                waiter,
+                reply,
+            } => {
+                self.waiters.insert(waiter, reply);
+                self.apply(Event::Broadcast {
+                    channel,
+                    event,
+                    payload,
+                    waiter,
+                });
+            }
             Input::Subscribe {
                 channel,
                 topic,
@@ -423,7 +452,9 @@ impl Shell {
             // Without a socket the message is dropped, as in supabase-swift.
             Effect::Send(message) => match &self.writer {
                 Some(writer) => {
-                    let _ = writer.queue.send(protocol::encode_text(&message));
+                    let _ = writer
+                        .queue
+                        .send(WebSocketFrame::Text(protocol::encode_text(&message)));
                 }
                 None => tracing::debug!(
                     "Dropping {} on '{}': no socket",
@@ -431,6 +462,13 @@ impl Shell {
                     message.topic
                 ),
             },
+            Effect::SendBroadcast {
+                join_ref,
+                ref_,
+                topic,
+                event,
+                payload,
+            } => self.send_broadcast(&join_ref, &ref_, &topic, &event, &payload),
             Effect::Schedule(id, after) => self.schedule(id, after),
             Effect::Cancel(id) => {
                 if let Some((_, timer)) = self.timers.remove(&id) {
@@ -459,6 +497,31 @@ impl Shell {
             Effect::FinishChannel(channel) => self.registry().finish(channel),
             Effect::FetchAccessToken { generation } => self.fetch_access_token(generation),
             Effect::Deliver(channel, delivery) => self.registry().deliver(channel, delivery),
+        }
+    }
+
+    /// Queues a broadcast as a binary frame for the current socket. Without
+    /// a socket, or when it does not fit a frame, it is dropped and logged,
+    /// as in supabase-swift.
+    fn send_broadcast(
+        &self,
+        join_ref: &str,
+        ref_: &str,
+        topic: &str,
+        event: &str,
+        payload: &Map<String, Value>,
+    ) {
+        let Some(writer) = &self.writer else {
+            tracing::debug!("Dropping broadcast '{event}' on '{topic}': no socket");
+            return;
+        };
+        match protocol::encode_broadcast_push(join_ref, ref_, topic, event, payload) {
+            Ok(frame) => {
+                let _ = writer.queue.send(WebSocketFrame::Binary(frame));
+            }
+            Err(_) => {
+                tracing::error!("Failed to send binary broadcast: topic={topic}, event={event}")
+            }
         }
     }
 
@@ -769,11 +832,11 @@ async fn read(socket: SocketId, mut events: Events, inbox: mpsc::UnboundedSender
     });
 }
 
-/// Sends each text frame of `frames` on `sink`, one at a time. A failed send
+/// Sends each frame of `frames` on `sink`, one at a time. A failed send
 /// is dropped: the reader reports the socket that went away.
-async fn write(sink: SharedSink, mut frames: mpsc::UnboundedReceiver<String>) {
-    while let Some(text) = frames.recv().await {
-        let _ = sink.lock().await.send(WebSocketFrame::Text(text)).await;
+async fn write(sink: SharedSink, mut frames: mpsc::UnboundedReceiver<WebSocketFrame>) {
+    while let Some(frame) = frames.recv().await {
+        let _ = sink.lock().await.send(frame).await;
     }
 }
 

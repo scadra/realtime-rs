@@ -18,6 +18,7 @@ mod channel_loss;
 mod connection;
 mod heartbeat;
 mod logs;
+mod push;
 mod reconnect;
 mod remove;
 mod subscribe;
