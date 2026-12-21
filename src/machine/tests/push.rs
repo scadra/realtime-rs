@@ -6,6 +6,7 @@ use super::{CHANNEL, Harness, WIRE_TOPIC};
 use crate::{
     RealtimeError,
     machine::{ChannelId, Effect, Event, Outcome, SocketId, WaiterId},
+    protocol::FramePayload,
 };
 // On wasm32 the tests run in Node under wasm-bindgen-test.
 #[cfg(target_arch = "wasm32")]
@@ -23,7 +24,7 @@ fn broadcast_of(event: &str, channel: ChannelId, waiter: WaiterId) -> Event {
     Event::Broadcast {
         channel,
         event: event.to_owned(),
-        payload: Map::new(),
+        payload: FramePayload::Json(Map::new()),
         waiter,
     }
 }
@@ -36,7 +37,7 @@ fn send(ref_: &str) -> Effect {
         ref_: ref_.to_owned(),
         topic: WIRE_TOPIC.to_owned(),
         event: "cursor".to_owned(),
-        payload: Map::new(),
+        payload: FramePayload::Json(Map::new()),
     }
 }
 
@@ -108,7 +109,7 @@ fn sends_a_broadcast_whose_event_is_255_bytes() {
                 ref_: "2".to_owned(),
                 topic: WIRE_TOPIC.to_owned(),
                 event,
-                payload: Map::new(),
+                payload: FramePayload::Json(Map::new()),
             },
             Effect::Resume(WaiterId(3), Outcome::Success),
         ]
@@ -185,7 +186,7 @@ fn sends_a_broadcast_on_a_wire_topic_of_255_bytes() {
                 ref_: "2".to_owned(),
                 topic: format!("realtime:{topic}"),
                 event: "cursor".to_owned(),
-                payload: Map::new(),
+                payload: FramePayload::Json(Map::new()),
             },
             Effect::Resume(WaiterId(3), Outcome::Success),
         ]
@@ -201,5 +202,28 @@ fn fails_a_broadcast_on_a_wire_topic_over_255_bytes_and_sends_nothing() {
             WaiterId(3),
             Outcome::Failure(RealtimeError::broadcast_field_too_long())
         )]
+    );
+}
+
+#[test]
+fn sends_a_broadcast_of_raw_bytes() {
+    let mut harness = Harness::subscribed(SocketId(1));
+    assert_eq!(
+        harness.handle(Event::Broadcast {
+            channel: CHANNEL,
+            event: "frame".to_owned(),
+            payload: FramePayload::Binary(vec![1, 2]),
+            waiter: WaiterId(3),
+        }),
+        [
+            Effect::SendBroadcast {
+                join_ref: "1".to_owned(),
+                ref_: "2".to_owned(),
+                topic: WIRE_TOPIC.to_owned(),
+                event: "frame".to_owned(),
+                payload: FramePayload::Binary(vec![1, 2]),
+            },
+            Effect::Resume(WaiterId(3), Outcome::Success),
+        ]
     );
 }

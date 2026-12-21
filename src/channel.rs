@@ -17,6 +17,7 @@ use crate::{
     BroadcastMessage, RealtimeChannelStatus, RealtimeError, Result,
     client::{Inner, wait},
     machine::{ChannelId, Outcome, WaiterId},
+    protocol::FramePayload,
     shell::Input,
 };
 
@@ -184,12 +185,50 @@ impl RealtimeChannel {
             Ok(_) => return Err(RealtimeError::not_a_json_object()),
             Err(error) => return Err(RealtimeError::not_a_json_object().with_source(error)),
         };
-        let event = event.into();
+        self.send_broadcast(event.into(), FramePayload::Json(object))
+            .await
+    }
+
+    /// Sends `data` to the channel's subscribers as the broadcast `event`,
+    /// as raw bytes, which they read as
+    /// [`BroadcastPayload::Binary`](crate::BroadcastPayload::Binary).
+    ///
+    /// Returns and fails as [`RealtimeChannel::broadcast`], except that
+    /// `data` is never refused: here
+    /// [`ErrorKind::InvalidRequest`](crate::ErrorKind::InvalidRequest) means
+    /// only that `event`, or the topic with its `realtime:` prefix, is over
+    /// 255 UTF-8 bytes.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # async fn run() -> supabase_realtime::Result<()> {
+    /// use supabase_realtime::RealtimeClient;
+    ///
+    /// let client = RealtimeClient::new("https://abc.supabase.co/realtime/v1", "anon-key")?;
+    /// let channel = client.channel("room:lobby");
+    /// channel.subscribe().await?;
+    /// channel.broadcast_bytes("frame", vec![0xDE, 0xAD]).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn broadcast_bytes(
+        &self,
+        event: impl Into<String>,
+        data: impl Into<Vec<u8>>,
+    ) -> Result<()> {
+        self.send_broadcast(event.into(), FramePayload::Binary(data.into()))
+            .await
+    }
+
+    /// Sends the broadcast `event` with `payload`, and waits until the frame
+    /// is queued or the call fails.
+    async fn send_broadcast(&self, event: String, payload: FramePayload) -> Result<()> {
         let outcome = self
             .wait_for(|waiter, reply| Input::Broadcast {
                 channel: self.inner.id,
                 event,
-                payload: object,
+                payload,
                 waiter,
                 reply,
             })

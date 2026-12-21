@@ -223,7 +223,7 @@ fn logs_a_broadcast_on_a_channel_that_is_not_subscribed() {
         harness.handle(Event::Broadcast {
             channel: CHANNEL,
             event: "cursor".to_owned(),
-            payload: serde_json::Map::new(),
+            payload: crate::protocol::FramePayload::Json(serde_json::Map::new()),
             waiter: WaiterId(3),
         })
     });

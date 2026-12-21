@@ -841,3 +841,32 @@ async fn fails_a_broadcast_on_a_topic_over_255_bytes_with_its_prefix() {
         )
     );
 }
+
+#[tokio::test]
+async fn sends_a_broadcast_of_raw_bytes_as_a_binary_frame() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let (subscribed, mut socket) = tokio::join!(channel.subscribe(), accept_and_confirm(&server));
+    subscribed.unwrap();
+    channel
+        .broadcast_bytes("frame", vec![0xDE, 0xAD])
+        .await
+        .unwrap();
+    let mut expected = vec![3, 1, 1, 19, 5, 0, 0];
+    expected.extend_from_slice(b"12realtime:room:lobbyframe");
+    expected.extend_from_slice(&[0xDE, 0xAD]);
+    assert_eq!(read_binary(&mut socket).await, expected);
+}
+
+#[tokio::test]
+async fn fails_a_broadcast_of_raw_bytes_on_a_channel_that_is_not_subscribed() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let error = client
+        .channel("room:lobby")
+        .broadcast_bytes("frame", vec![1])
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::NotSubscribed);
+}

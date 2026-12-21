@@ -2,9 +2,10 @@
 //! `RealtimeCore+Push.swift`.
 
 use super::{ChannelId, Effect, Machine, Outcome, Phase, WaiterId};
-use serde_json::{Map, Value};
-
-use crate::{RealtimeError, protocol::MAX_HEADER_FIELD_BYTES};
+use crate::{
+    RealtimeError,
+    protocol::{FramePayload, MAX_HEADER_FIELD_BYTES},
+};
 
 impl Machine {
     /// Sends a broadcast on `channel` as a binary frame. The waiter returns
@@ -16,7 +17,7 @@ impl Machine {
         &mut self,
         channel: ChannelId,
         event: String,
-        payload: Map<String, Value>,
+        payload: FramePayload,
         waiter: WaiterId,
     ) -> Vec<Effect> {
         let Some((join_ref, topic)) = self.subscribed_join_ref(channel) else {

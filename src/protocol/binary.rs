@@ -48,14 +48,14 @@ pub(crate) struct DecodedBroadcast {
     pub(crate) payload: FramePayload,
 }
 
-/// Encodes a broadcast push with a JSON payload and no metadata. A header
-/// field over 255 bytes does not fit.
+/// Encodes a broadcast push, with no metadata. A header field over 255
+/// bytes does not fit.
 pub(crate) fn encode_broadcast_push(
     join_ref: &str,
     ref_: &str,
     topic: &str,
     event: &str,
-    payload: &Map<String, Value>,
+    payload: &FramePayload,
 ) -> Result<Vec<u8>, EncodeError> {
     let fields = [
         join_ref.as_bytes(),
@@ -73,17 +73,26 @@ pub(crate) fn encode_broadcast_push(
             ))
         })?;
     }
+    let (encoding, raw_len) = match payload {
+        FramePayload::Json(_) => (ENCODING_JSON, 0),
+        FramePayload::Binary(bytes) => (ENCODING_BINARY, bytes.len()),
+    };
     let fields_len: usize = fields.iter().map(|field| field.len()).sum();
-    // The payload is serialized into the frame, so its size is not known
+    // A JSON payload is serialized into the frame, so its size is not known
     // here.
-    let mut frame = Vec::with_capacity(7 + fields_len);
+    let mut frame = Vec::with_capacity(7 + fields_len + raw_len);
     frame.push(USER_BROADCAST_PUSH);
     frame.extend_from_slice(&lengths);
-    frame.push(ENCODING_JSON);
+    frame.push(encoding);
     for field in fields {
         frame.extend_from_slice(field);
     }
-    serde_json::to_writer(&mut frame, payload).expect("a JSON object always serializes");
+    match payload {
+        FramePayload::Json(object) => {
+            serde_json::to_writer(&mut frame, object).expect("a JSON object always serializes");
+        }
+        FramePayload::Binary(bytes) => frame.extend_from_slice(bytes),
+    }
     Ok(frame)
 }
 
@@ -195,15 +204,39 @@ mod tests {
 
     /// A push with an empty JSON payload.
     fn push(join_ref: &str, ref_: &str, topic: &str, event: &str) -> Result<Vec<u8>, EncodeError> {
-        encode_broadcast_push(join_ref, ref_, topic, event, &Map::new())
+        encode_broadcast_push(
+            join_ref,
+            ref_,
+            topic,
+            event,
+            &FramePayload::Json(Map::new()),
+        )
     }
 
     #[test]
     fn encodes_a_json_push_byte_for_byte() {
-        let frame = encode_broadcast_push("1", "2", "t", "e", &object(json!({"a": 1}))).unwrap();
+        let frame = encode_broadcast_push(
+            "1",
+            "2",
+            "t",
+            "e",
+            &FramePayload::Json(object(json!({"a": 1}))),
+        )
+        .unwrap();
         let mut expected = vec![3, 1, 1, 1, 1, 0, 1];
         expected.extend_from_slice(b"12te");
         expected.extend_from_slice(br#"{"a":1}"#);
+        assert_eq!(frame, expected);
+    }
+
+    #[test]
+    fn encodes_a_binary_push_byte_for_byte() {
+        let frame =
+            encode_broadcast_push("1", "2", "t", "e", &FramePayload::Binary(vec![0xDE, 0xAD]))
+                .unwrap();
+        let mut expected = vec![3, 1, 1, 1, 1, 0, 0];
+        expected.extend_from_slice(b"12te");
+        expected.extend_from_slice(&[0xDE, 0xAD]);
         assert_eq!(frame, expected);
     }
 
@@ -238,7 +271,7 @@ mod tests {
     /// What the client pushes, the server sends back with the same fields.
     #[test]
     fn a_push_and_a_broadcast_carry_the_same_fields() {
-        let payload = object(json!({"text": "hi 🎉"}));
+        let payload = FramePayload::Json(object(json!({"text": "hi 🎉"})));
         let pushed = encode_broadcast_push("", "", "realtime:room", "msg", &payload).unwrap();
         // The server drops the refs: kind 4, no ref lengths.
         let mut received = vec![USER_BROADCAST];
@@ -251,7 +284,7 @@ mod tests {
                 broadcast.event.as_str(),
                 broadcast.payload
             ),
-            ("realtime:room", "msg", FramePayload::Json(payload))
+            ("realtime:room", "msg", payload)
         );
     }
 

@@ -22,11 +22,9 @@ use std::{
     time::Duration,
 };
 
-use serde_json::{Map, Value};
-
 use crate::{
     BroadcastMessage, HeartbeatEvent, RealtimeChannelStatus, RealtimeClientStatus, RealtimeError,
-    protocol::{DecodedBroadcast, Message},
+    protocol::{DecodedBroadcast, FramePayload, Message},
 };
 
 use token::{TokenFetchResult, Tokens};
@@ -173,8 +171,8 @@ pub(crate) enum Event {
         channel: ChannelId,
         /// The event name.
         event: String,
-        /// The JSON payload.
-        payload: Map<String, Value>,
+        /// The payload.
+        payload: FramePayload,
         /// The caller, which resumes once the frame is queued, or fails.
         waiter: WaiterId,
     },
@@ -278,8 +276,8 @@ pub(crate) enum Effect {
         topic: String,
         /// The event name.
         event: String,
-        /// The JSON payload.
-        payload: Map<String, Value>,
+        /// The payload.
+        payload: FramePayload,
     },
     /// Hands `Delivery` to the streams of a channel.
     Deliver(ChannelId, Delivery),

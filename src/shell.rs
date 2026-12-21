@@ -13,7 +13,6 @@ use futures_util::{
     StreamExt,
     future::{AbortHandle, abortable},
 };
-use serde_json::{Map, Value};
 use tokio::sync::{self, mpsc, oneshot};
 
 use crate::{
@@ -24,7 +23,7 @@ use crate::{
         AccessToken, ChannelId, CoreTime, Effect, Event, Machine, Options, Outcome, SocketId,
         TimerId, WaiterId,
     },
-    protocol::{self, DecodedBroadcast, Message},
+    protocol::{self, DecodedBroadcast, FramePayload, Message},
     transport::Events,
 };
 
@@ -136,8 +135,8 @@ pub(crate) enum Input {
         channel: ChannelId,
         /// The event name.
         event: String,
-        /// The JSON payload.
-        payload: Map<String, Value>,
+        /// The payload.
+        payload: FramePayload,
         /// The caller.
         waiter: WaiterId,
         /// Where the outcome goes.
@@ -509,7 +508,7 @@ impl Shell {
         ref_: &str,
         topic: &str,
         event: &str,
-        payload: &Map<String, Value>,
+        payload: &FramePayload,
     ) {
         let Some(writer) = &self.writer else {
             tracing::debug!("Dropping broadcast '{event}' on '{topic}': no socket");
