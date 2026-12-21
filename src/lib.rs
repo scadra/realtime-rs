@@ -5,10 +5,11 @@
 //!
 //! This crate is at an early stage: it connects, keeps the connection alive
 //! with heartbeats, reconnects, reports the connection status, subscribes,
-//! unsubscribes and removes channels, and keeps their access token fresh.
-//! On wasm32
-//! it opens its sockets through the WebSocket of its JavaScript host: a
-//! browser, a web worker, Deno, or Node 22 and later. The roadmap to 0.1.0 lists the work in order.
+//! unsubscribes and removes channels, and keeps their access token fresh. A
+//! channel sends and receives broadcasts, as JSON or raw bytes, typed by event
+//! with [`BroadcastEvent`] or not. On wasm32 it opens its sockets through the
+//! WebSocket of its JavaScript host: a browser, a web worker, Deno, or Node 22
+//! and later. The roadmap to 0.1.0 lists the work in order.
 //!
 //! ## Design
 //!

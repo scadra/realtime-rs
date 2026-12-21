@@ -7,19 +7,27 @@ changes over a WebSocket, on native targets and on `wasm32-unknown-unknown`.
 > alive with heartbeats, reconnects, disconnects and reports its status, on
 > native targets and in JavaScript hosts. A channel subscribes, rejoins,
 > unsubscribes and is removed, with an access token that the app sets or a
-> callback refreshes; broadcast, presence and Postgres changes come next. Do
-> not use it in production.
+> callback refreshes. It sends and receives broadcasts, as JSON or raw bytes,
+> typed by event or not; presence and Postgres changes come next. Do not use
+> it in production.
 
 ## Example
 
 ```rust
-use supabase_realtime::RealtimeClient;
+use supabase_realtime::{RealtimeClient, serde_json::json};
 
 #[tokio::main]
 async fn main() -> supabase_realtime::Result<()> {
     let client = RealtimeClient::new("https://<project>.supabase.co/realtime/v1", "<anon key>")?;
-    client.connect().await?;
-    println!("{:?}", client.status());
+    let channel = client.channel("room:lobby");
+    let mut cursors = channel.broadcasts("cursor");
+    channel.subscribe().await?;
+    channel.broadcast("cursor", &json!({ "x": 10 })).await?;
+    // The server does not send a client its own broadcasts: these come from
+    // the other clients on the channel.
+    while let Some(message) = cursors.next().await {
+        println!("{:?}", message.payload());
+    }
     client.disconnect().await;
     Ok(())
 }
