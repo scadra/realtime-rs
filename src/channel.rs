@@ -14,7 +14,8 @@ use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{
-    BroadcastMessage, RealtimeChannelStatus, RealtimeError, Result,
+    BroadcastEvent, BroadcastMessage, RealtimeChannelStatus, RealtimeError, Result,
+    broadcast::checked_event,
     client::{Inner, wait},
     machine::{ChannelId, Outcome, WaiterId},
     protocol::FramePayload,
@@ -219,6 +220,18 @@ impl RealtimeChannel {
     ) -> Result<()> {
         self.send_broadcast(event.into(), FramePayload::Binary(data.into()))
             .await
+    }
+
+    /// Sends `message` as the broadcast of its type's
+    /// [`BroadcastEvent::EVENT`](crate::BroadcastEvent::EVENT).
+    ///
+    /// Returns and fails as [`RealtimeChannel::broadcast`]. An event of
+    /// `"*"` logs a warning, and is sent as it is.
+    pub async fn broadcast_event<T>(&self, message: &T) -> Result<()>
+    where
+        T: BroadcastEvent + Serialize,
+    {
+        self.broadcast(checked_event::<T>(), message).await
     }
 
     /// Sends the broadcast `event` with `payload`, and waits until the frame

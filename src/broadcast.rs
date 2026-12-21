@@ -9,6 +9,63 @@ use crate::{
     protocol::{DecodedBroadcast, FramePayload},
 };
 
+/// A type that is the payload of one broadcast event.
+///
+/// The type names its event, so one declaration sets the event name for
+/// both sending and receiving: a typo in the name cannot make the two sides
+/// disagree.
+///
+/// Set [`BroadcastEvent::EVENT`] to a fixed string. Clients in other
+/// languages use the same name, so do not derive it from the type name. Do
+/// not use `"*"`, which matches every broadcast on the channel: the client
+/// logs a warning when a typed call uses it.
+///
+/// # Example
+///
+/// ```
+/// # async fn run() -> supabase_realtime::Result<()> {
+/// use serde::{Deserialize, Serialize};
+/// use supabase_realtime::{BroadcastEvent, RealtimeClient};
+///
+/// #[derive(Deserialize, Serialize)]
+/// struct Cursor {
+///     x: f64,
+///     y: f64,
+/// }
+///
+/// impl BroadcastEvent for Cursor {
+///     const EVENT: &'static str = "cursor";
+/// }
+///
+/// let client = RealtimeClient::new("https://abc.supabase.co/realtime/v1", "anon-key")?;
+/// let channel = client.channel("room:lobby");
+/// channel.subscribe().await?;
+/// channel.broadcast_event(&Cursor { x: 10.0, y: 20.0 }).await?;
+/// # Ok(())
+/// # }
+/// ```
+pub trait BroadcastEvent {
+    /// The broadcast event name on the wire.
+    const EVENT: &'static str;
+}
+
+/// The event of `T`, after a warning if it is `"*"`. The name is still
+/// used, so the call behaves as its string-keyed form does.
+pub(crate) fn checked_event<T>() -> &'static str
+where
+    T: BroadcastEvent,
+{
+    if T::EVENT == "*" {
+        tracing::warn!(
+            "{}::EVENT is \"*\", which matches every broadcast on the channel. Give \
+             the type its own event name, or use the string-keyed broadcast API to listen \
+             to every event.",
+            std::any::type_name::<T>()
+        );
+    }
+    T::EVENT
+}
+
 /// A message sent to a channel with broadcast, from
 /// [`RealtimeChannel::broadcasts`](crate::RealtimeChannel::broadcasts).
 #[derive(Clone, Debug, PartialEq, Eq)]

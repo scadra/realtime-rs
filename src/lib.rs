@@ -46,7 +46,7 @@ mod shell;
 mod status;
 mod transport;
 
-pub use broadcast::{BroadcastMessage, BroadcastPayload};
+pub use broadcast::{BroadcastEvent, BroadcastMessage, BroadcastPayload};
 pub use channel::{Broadcasts, ChannelStatusChanges, RealtimeChannel};
 pub use client::{Heartbeats, RealtimeClient, RealtimeClientBuilder, StatusChanges};
 pub use error::{ErrorKind, RealtimeError, Result};

@@ -1,4 +1,5 @@
-//! The log lines of the machine: Swift's wording, and no secret in them.
+//! The log lines of the client that a test can reach without a socket:
+//! Swift's wording, and no secret in them.
 
 use std::{cell::RefCell, sync::Once};
 
@@ -231,4 +232,39 @@ fn logs_a_broadcast_on_a_channel_that_is_not_subscribed() {
         logs.contains("Dropping broadcast 'cursor' for channel 'room:lobby': not subscribed"),
         "{logs}"
     );
+}
+
+/// A type whose event is `"*"`.
+struct Every;
+
+impl crate::BroadcastEvent for Every {
+    const EVENT: &'static str = "*";
+}
+
+/// A type with its own event.
+struct Cursor;
+
+impl crate::BroadcastEvent for Cursor {
+    const EVENT: &'static str = "cursor";
+}
+
+#[test]
+fn warns_of_a_typed_event_of_a_star() {
+    let logs = logs_of(|| assert_eq!(crate::broadcast::checked_event::<Every>(), "*"));
+    // The text of `type_name` may change between compilers.
+    let name = std::any::type_name::<Every>();
+    assert!(
+        logs.contains(&format!(
+            "WARN {name}::EVENT is \"*\", which matches every broadcast on the channel. Give \
+             the type its own event name, or use the string-keyed broadcast API to listen to \
+             every event."
+        )),
+        "{logs}"
+    );
+}
+
+#[test]
+fn does_not_warn_of_a_typed_event_of_its_own() {
+    let logs = logs_of(crate::broadcast::checked_event::<Cursor>);
+    assert!(!logs.contains("WARN"), "{logs}");
 }
