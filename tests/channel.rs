@@ -1030,3 +1030,22 @@ async fn fails_an_acknowledged_broadcast_that_the_server_refuses() {
         (ErrorKind::Server, Some("Unauthorized"))
     );
 }
+
+#[tokio::test]
+async fn fails_an_acknowledged_broadcast_over_the_size_limit_as_too_large() {
+    let server = Server::start().await;
+    let (_client, channel, mut socket) = subscribed_acknowledging(&server).await;
+    let refuse = async {
+        read_binary(&mut socket).await;
+        reply(
+            &mut socket,
+            "2",
+            "error",
+            json!({"reason": "payload_size_exceeded"}),
+        )
+        .await;
+    };
+    let payload = json!({"x": 1});
+    let (sent, ()) = tokio::join!(channel.broadcast("cursor", &payload), refuse);
+    assert_eq!(sent.unwrap_err().kind(), ErrorKind::PayloadTooLarge);
+}

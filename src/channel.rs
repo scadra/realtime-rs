@@ -167,8 +167,10 @@ impl RealtimeChannel {
     /// the socket, unless the channel
     /// [acknowledges broadcasts](crate::RealtimeChannelConfiguration::acknowledges_broadcasts):
     /// then it waits for the server's reply, and fails with
+    /// [`ErrorKind::PayloadTooLarge`](crate::ErrorKind::PayloadTooLarge) when
+    /// the payload is over the project's size limit, or with
     /// [`ErrorKind::Server`](crate::ErrorKind::Server) when the server
-    /// refuses the message.
+    /// refuses the message for another reason.
     ///
     /// The channel must be subscribed. Fails with
     /// [`ErrorKind::NotSubscribed`](crate::ErrorKind::NotSubscribed)

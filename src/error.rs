@@ -57,6 +57,10 @@ pub enum ErrorKind {
     /// [`RealtimeChannel::subscribe`](crate::RealtimeChannel::subscribe)
     /// first.
     NotSubscribed,
+    /// The server refused a broadcast of a channel that
+    /// [acknowledges broadcasts](crate::RealtimeChannelConfiguration::acknowledges_broadcasts)
+    /// because the payload is over the project's size limit.
+    PayloadTooLarge,
 }
 
 /// The server codes that a join reason starts with, after which a retry
@@ -241,9 +245,20 @@ impl RealtimeError {
     }
 
     /// The error of a push sent with `ack` that the server refused with
-    /// `reason`, as supabase-swift's `ackError`. A reason that starts with a
-    /// code sets [`RealtimeError::code`].
+    /// `reason`, as supabase-swift's `ackError`. The server answers a payload
+    /// over the project's size limit with the bare reason
+    /// `payload_size_exceeded`; any other reason that starts with a code sets
+    /// [`RealtimeError::code`].
     pub(crate) fn ack_error(reason: &str) -> Self {
+        if reason == "payload_size_exceeded" {
+            return RealtimeError {
+                retry_override: Some(false),
+                ..RealtimeError::new(
+                    ErrorKind::PayloadTooLarge,
+                    "broadcast payload is over the project's size limit",
+                )
+            };
+        }
         RealtimeError {
             code: parse_code(reason).map(str::to_owned),
             ..RealtimeError::new(ErrorKind::Server, reason)
@@ -568,6 +583,44 @@ mod tests {
                 JoinRecovery::BackOff,
                 JoinRecovery::Retry,
             ]
+        );
+    }
+
+    #[test]
+    fn reads_a_payload_over_the_size_limit_as_too_large() {
+        let error = RealtimeError::ack_error("payload_size_exceeded");
+        assert_eq!(
+            (
+                error.kind(),
+                error.message(),
+                error.code(),
+                error.is_retryable()
+            ),
+            (
+                ErrorKind::PayloadTooLarge,
+                "broadcast payload is over the project's size limit",
+                None,
+                false
+            )
+        );
+    }
+
+    #[test]
+    fn reads_another_ack_reason_as_a_server_error_with_its_code() {
+        let error = RealtimeError::ack_error("Unauthorized: denied");
+        assert_eq!(
+            (
+                error.kind(),
+                error.message(),
+                error.code(),
+                error.is_retryable()
+            ),
+            (
+                ErrorKind::Server,
+                "Unauthorized: denied",
+                Some("Unauthorized"),
+                true
+            )
         );
     }
 
