@@ -20,8 +20,9 @@ use futures_util::future::{Either, select};
 use gloo_timers::future::TimeoutFuture;
 use serde_json::json;
 use supabase_realtime::{
-    BroadcastPayload, ErrorKind, HeartbeatEvent, RealtimeChannelStatus, RealtimeClient,
-    RealtimeClientStatus, RealtimeServerLogLevel, StatusChanges,
+    BroadcastPayload, ErrorKind, HeartbeatEvent, RealtimeChannelConfiguration,
+    RealtimeChannelStatus, RealtimeClient, RealtimeClientStatus, RealtimeServerLogLevel,
+    StatusChanges,
 };
 use wasm_bindgen_test::wasm_bindgen_test as test;
 
@@ -240,4 +241,22 @@ async fn delivers_a_broadcast_to_another_client() {
     );
     within_wait(sender.disconnect()).await;
     within_wait(receiver.disconnect()).await;
+}
+
+#[test]
+#[ignore = "needs supabase start"]
+async fn delivers_its_own_broadcast_to_a_client_that_asks_for_it() {
+    let client = client(ANON_KEY);
+    let channel = client.channel_with(
+        "room:web-broadcast-self",
+        RealtimeChannelConfiguration::new().receives_own_broadcasts(true),
+    );
+    let mut messages = channel.broadcasts("cursor");
+    within_wait(channel.subscribe()).await.unwrap();
+    within_wait(channel.broadcast("cursor", &json!({"x": 1})))
+        .await
+        .unwrap();
+    let message = within_wait(messages.next()).await.unwrap();
+    assert_eq!(message.payload(), &BroadcastPayload::Json(json!({"x": 1})));
+    within_wait(client.disconnect()).await;
 }

@@ -20,8 +20,9 @@ use std::time::Duration;
 use common::WAIT;
 use serde_json::json;
 use supabase_realtime::{
-    BroadcastPayload, ErrorKind, HeartbeatEvent, RealtimeChannel, RealtimeChannelStatus,
-    RealtimeClient, RealtimeClientStatus, RealtimeServerLogLevel, StatusChanges,
+    BroadcastPayload, ErrorKind, HeartbeatEvent, RealtimeChannel, RealtimeChannelConfiguration,
+    RealtimeChannelStatus, RealtimeClient, RealtimeClientStatus, RealtimeServerLogLevel,
+    StatusChanges,
 };
 use tokio::time::timeout;
 
@@ -322,4 +323,35 @@ async fn delivers_a_broadcast_of_raw_bytes_to_another_client() {
     );
     sender.disconnect().await;
     receiver.disconnect().await;
+}
+
+#[tokio::test]
+#[ignore = "needs supabase start"]
+async fn delivers_its_own_broadcast_to_a_client_that_asks_for_it() {
+    let client = client(ANON_KEY);
+    let channel = client.channel_with(
+        "room:broadcast-self",
+        RealtimeChannelConfiguration::new().receives_own_broadcasts(true),
+    );
+    let mut messages = channel.broadcasts("cursor");
+    timeout(WAIT, channel.subscribe()).await.unwrap().unwrap();
+    channel.broadcast("cursor", &json!({"x": 1})).await.unwrap();
+    let message = timeout(WAIT, messages.next()).await.unwrap().unwrap();
+    assert_eq!(message.payload(), &BroadcastPayload::Json(json!({"x": 1})));
+    client.disconnect().await;
+}
+
+#[tokio::test]
+#[ignore = "needs supabase start"]
+async fn does_not_deliver_its_own_broadcast_to_a_client_by_default() {
+    let client = client(ANON_KEY);
+    let channel = client.channel("room:broadcast-no-self");
+    let mut messages = channel.broadcasts("cursor");
+    timeout(WAIT, channel.subscribe()).await.unwrap().unwrap();
+    channel.broadcast("cursor", &json!({"x": 1})).await.unwrap();
+    // As supabase-swift's `broadcastWithoutOwnBroadcasts`: an echo would
+    // come well within half a second.
+    let echo = timeout(Duration::from_millis(500), messages.next()).await;
+    assert!(echo.is_err(), "{echo:?}");
+    client.disconnect().await;
 }
