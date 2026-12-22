@@ -58,6 +58,11 @@ impl Machine {
         } else {
             Outcome::Cancelled
         };
+        let pushes = if removing {
+            RealtimeError::channel_removed()
+        } else {
+            RealtimeError::not_subscribed()
+        };
         let is_connected = self.is_connected();
         let Some(record) = self.channels.get_mut(&channel) else {
             return done;
@@ -106,7 +111,7 @@ impl Machine {
                     leave_ref: leave_ref.clone(),
                 };
                 if is_joining {
-                    effects.extend(self.end_join(channel, subscribers, None, leaving));
+                    effects.extend(self.end_join(channel, subscribers, Some(&pushes), leaving));
                 } else {
                     effects.extend(self.set_phase(channel, leaving));
                 }
@@ -131,7 +136,12 @@ impl Machine {
                 let mut effects = join_ref
                     .map(|join_ref| self.send_leave(channel, &join_ref))
                     .unwrap_or_default();
-                effects.extend(self.end_join(channel, subscribers, None, Phase::Unsubscribed));
+                effects.extend(self.end_join(
+                    channel,
+                    subscribers,
+                    Some(&pushes),
+                    Phase::Unsubscribed,
+                ));
                 effects.extend(done);
                 effects
             }
@@ -205,7 +215,7 @@ impl Machine {
                         super::topic(&record.wire_topic)
                     );
                 }
-                self.leave_ended(channel, None, false)
+                self.leave_ended(channel, Some(&RealtimeError::not_subscribed()), false)
             }
             _ => Vec::new(),
         }

@@ -522,3 +522,19 @@ fn fails_the_acknowledged_broadcasts_of_a_leaving_channel_the_server_closes() {
         ]
     );
 }
+
+#[test]
+fn fails_the_acknowledged_broadcasts_of_a_channel_whose_leave_times_out() {
+    let mut harness = acknowledging();
+    harness.handle(broadcast(CHANNEL, WaiterId(3)));
+    harness.handle(super::unsubscribe(WaiterId(4)));
+    assert_eq!(
+        harness.handle(Event::TimerFired(super::leave_timeout("3"))),
+        [
+            Effect::Resume(WaiterId(4), Outcome::Success),
+            not_subscribed(WaiterId(3)),
+            Effect::Cancel(push_timeout("2")),
+            super::channel_status(RealtimeChannelStatus::Unsubscribed),
+        ]
+    );
+}

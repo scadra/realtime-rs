@@ -175,7 +175,9 @@ impl RealtimeChannel {
     /// within 10 seconds. The wait also ends when the channel goes away or
     /// loses its join:
     /// with [`ErrorKind::ChannelRemoved`](crate::ErrorKind::ChannelRemoved)
-    /// once it is removed, with
+    /// once it is removed,
+    /// with [`ErrorKind::NotSubscribed`](crate::ErrorKind::NotSubscribed)
+    /// once it is unsubscribed without the server closing it, with
     /// [`ErrorKind::ChannelError`](crate::ErrorKind::ChannelError) when the
     /// server reports an error on it, and with
     /// [`ErrorKind::ChannelClosedByServer`](crate::ErrorKind::ChannelClosedByServer)
