@@ -172,7 +172,7 @@ impl RealtimeChannel {
     /// [`ErrorKind::Server`](crate::ErrorKind::Server) when the server
     /// refuses the message for another reason, or with
     /// [`ErrorKind::Timeout`](crate::ErrorKind::Timeout) when no reply comes
-    /// within 10 seconds.
+    /// within 10 seconds. Dropping the call stops the wait, not the frame.
     ///
     /// The channel must be subscribed. Fails with
     /// [`ErrorKind::NotSubscribed`](crate::ErrorKind::NotSubscribed)

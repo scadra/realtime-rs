@@ -413,3 +413,27 @@ fn ignores_a_reply_with_the_ref_of_a_pending_broadcast_on_another_topic() {
         []
     );
 }
+
+#[test]
+fn stops_waiting_for_the_reply_of_a_broadcast_whose_caller_gave_up() {
+    let mut harness = acknowledging();
+    harness.handle(broadcast(CHANNEL, WaiterId(3)));
+    assert_eq!(
+        harness.handle(Event::WaiterCancelled(WaiterId(3))),
+        [
+            Effect::Resume(WaiterId(3), Outcome::Cancelled),
+            Effect::Cancel(push_timeout("2")),
+        ]
+    );
+}
+
+#[test]
+fn ignores_the_reply_of_a_broadcast_whose_caller_gave_up() {
+    let mut harness = acknowledging();
+    harness.handle(broadcast(CHANNEL, WaiterId(3)));
+    harness.handle(Event::WaiterCancelled(WaiterId(3)));
+    assert_eq!(
+        harness.handle(push_reply("2", json!({"status": "ok", "response": {}}))),
+        []
+    );
+}

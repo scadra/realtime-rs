@@ -735,6 +735,21 @@ impl Machine {
             return vec![Effect::Resume(waiter, Outcome::Cancelled)];
         }
         for (channel, record) in &mut self.channels {
+            let pending = record
+                .pending_pushes
+                .iter()
+                .find(|(_, pushed)| **pushed == waiter)
+                .map(|(ref_, _)| ref_.clone());
+            if let Some(ref_) = pending {
+                record.pending_pushes.remove(&ref_);
+                return vec![
+                    Effect::Resume(waiter, Outcome::Cancelled),
+                    Effect::Cancel(TimerId::PushTimeout {
+                        channel: *channel,
+                        ref_,
+                    }),
+                ];
+            }
             if let Some(index) = record.leave_waiters.iter().position(|w| *w == waiter) {
                 record.leave_waiters.remove(index);
                 return vec![Effect::Resume(waiter, Outcome::Cancelled)];
