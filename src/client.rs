@@ -458,8 +458,9 @@ impl RealtimeClient {
     }
 
     /// Closes the WebSocket connection with a normal closure, and returns
-    /// once the close frame is sent, or after 10 seconds on native targets. A [`RealtimeClient::connect`] in flight
-    /// fails with [`ErrorKind::Cancelled`].
+    /// once the close frame is sent, or after 10 seconds on native targets.
+    /// A [`RealtimeClient::connect`] in flight fails with
+    /// [`ErrorKind::Cancelled`].
     pub async fn disconnect(&self) {
         self.close(None, None).await;
     }
