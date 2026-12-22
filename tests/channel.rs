@@ -1049,3 +1049,20 @@ async fn fails_an_acknowledged_broadcast_over_the_size_limit_as_too_large() {
     let (sent, ()) = tokio::join!(channel.broadcast("cursor", &payload), refuse);
     assert_eq!(sent.unwrap_err().kind(), ErrorKind::PayloadTooLarge);
 }
+
+#[tokio::test]
+async fn fails_an_acknowledged_broadcast_of_a_channel_that_is_removed() {
+    let server = Server::start().await;
+    let (client, channel, mut socket) = subscribed_acknowledging(&server).await;
+    let remove = async {
+        read_binary(&mut socket).await;
+        let leave = async {
+            let leave = read_text(&mut socket).await;
+            close(&mut socket, "1", leave[1].as_str().unwrap()).await;
+        };
+        tokio::join!(client.remove_channel(&channel), leave);
+    };
+    let payload = json!({"x": 1});
+    let (sent, ()) = tokio::join!(channel.broadcast("cursor", &payload), remove);
+    assert_eq!(sent.unwrap_err().kind(), ErrorKind::ChannelRemoved);
+}

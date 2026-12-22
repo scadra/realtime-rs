@@ -114,6 +114,32 @@ impl Machine {
         ]
     }
 
+    /// Fails with `error` every push of `channel` that waits for a reply,
+    /// in the order they were sent, and stops their timeouts.
+    pub(super) fn fail_pending_pushes(
+        &mut self,
+        channel: ChannelId,
+        error: &RealtimeError,
+    ) -> Vec<Effect> {
+        let Some(record) = self.channels.get_mut(&channel) else {
+            return Vec::new();
+        };
+        let mut pushes: Vec<_> = std::mem::take(&mut record.pending_pushes)
+            .into_iter()
+            .collect();
+        // Refs are counters, so "10" comes after "9".
+        pushes.sort_by_key(|(ref_, _)| ref_.parse::<u64>().unwrap_or(0));
+        pushes
+            .into_iter()
+            .flat_map(|(ref_, waiter)| {
+                [
+                    Effect::Resume(waiter, Outcome::Failure(error.clone())),
+                    Effect::Cancel(TimerId::PushTimeout { channel, ref_ }),
+                ]
+            })
+            .collect()
+    }
+
     /// The channel of the wire topic `topic` with a push `ref_` that waits
     /// for its reply.
     pub(super) fn channel_awaiting_reply(&self, topic: &str, ref_: &str) -> Option<ChannelId> {

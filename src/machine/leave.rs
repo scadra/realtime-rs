@@ -16,7 +16,7 @@ impl Machine {
     }
 
     /// Removes the channel: as [`Machine::unsubscribe`], but a subscribe in
-    /// flight fails with
+    /// flight and the pushes waiting for a reply fail with
     /// [`ErrorKind::ChannelRemoved`](crate::ErrorKind::ChannelRemoved), and
     /// a join in flight on an open socket leaves too. The channel is then
     /// finished and dropped, once the leave ends or at once when no leave is
@@ -29,7 +29,8 @@ impl Machine {
             return effects;
         };
         record.is_removing = true;
-        let mut effects = self.leave(channel, Some(waiter), true);
+        let mut effects = self.fail_pending_pushes(channel, &RealtimeError::channel_removed());
+        effects.extend(self.leave(channel, Some(waiter), true));
         if !matches!(
             self.channels.get(&channel).map(|record| &record.phase),
             Some(Phase::Leaving { .. })

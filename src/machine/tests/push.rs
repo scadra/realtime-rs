@@ -4,7 +4,7 @@ use serde_json::{Map, Value, json};
 
 use super::{CHANNEL, Harness, JOIN_TIMEOUT, TOPIC, WIRE_TOPIC, server_message};
 use crate::{
-    RealtimeChannelConfiguration, RealtimeError,
+    RealtimeChannelConfiguration, RealtimeChannelStatus, RealtimeError,
     machine::{ChannelId, Effect, Event, Outcome, SocketId, TimerId, WaiterId},
     protocol::FramePayload,
 };
@@ -436,4 +436,33 @@ fn ignores_the_reply_of_a_broadcast_whose_caller_gave_up() {
         harness.handle(push_reply("2", json!({"status": "ok", "response": {}}))),
         []
     );
+}
+
+#[test]
+fn fails_the_acknowledged_broadcasts_of_a_removed_channel_in_order() {
+    let mut harness = acknowledging();
+    for waiter in 3..=11 {
+        harness.handle(broadcast(CHANNEL, WaiterId(waiter)));
+    }
+    let effects = harness.handle(Event::RemoveChannel {
+        channel: CHANNEL,
+        waiter: WaiterId(12),
+    });
+    let mut expected: Vec<_> = (3..=11)
+        .flat_map(|waiter| {
+            [
+                Effect::Resume(
+                    WaiterId(waiter),
+                    Outcome::Failure(RealtimeError::channel_removed()),
+                ),
+                Effect::Cancel(push_timeout(&(waiter - 1).to_string())),
+            ]
+        })
+        .collect();
+    expected.extend([
+        super::leave("1", "11"),
+        super::channel_status(RealtimeChannelStatus::Unsubscribing),
+        Effect::Schedule(super::leave_timeout("11"), JOIN_TIMEOUT),
+    ]);
+    assert_eq!(effects, expected);
 }
