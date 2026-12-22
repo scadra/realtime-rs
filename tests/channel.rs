@@ -975,3 +975,58 @@ async fn streams_the_typed_broadcasts_of_a_type_as_a_stream() {
         .unwrap();
     assert_eq!(message.payload().unwrap(), Cursor { x: 3 });
 }
+
+/// A client whose channel of `room:lobby` acknowledges broadcasts and is
+/// subscribed, the channel, and the server's socket.
+async fn subscribed_acknowledging(
+    server: &Server,
+) -> (
+    RealtimeClient,
+    supabase_realtime::RealtimeChannel,
+    ServerSocket,
+) {
+    let client = client(server);
+    let channel = client.channel_with(
+        "room:lobby",
+        RealtimeChannelConfiguration::new().acknowledges_broadcasts(true),
+    );
+    let (subscribed, socket) = tokio::join!(channel.subscribe(), accept_and_confirm(server));
+    subscribed.unwrap();
+    (client, channel, socket)
+}
+
+#[tokio::test]
+async fn returns_from_an_acknowledged_broadcast_once_the_server_replies_ok() {
+    let server = Server::start().await;
+    let (_client, channel, mut socket) = subscribed_acknowledging(&server).await;
+    let acknowledge = async {
+        read_binary(&mut socket).await;
+        reply(&mut socket, "2", "ok", json!({})).await;
+    };
+    let payload = json!({"x": 1});
+    let (sent, ()) = tokio::join!(channel.broadcast("cursor", &payload), acknowledge);
+    sent.unwrap();
+}
+
+#[tokio::test]
+async fn fails_an_acknowledged_broadcast_that_the_server_refuses() {
+    let server = Server::start().await;
+    let (_client, channel, mut socket) = subscribed_acknowledging(&server).await;
+    let refuse = async {
+        read_binary(&mut socket).await;
+        reply(
+            &mut socket,
+            "2",
+            "error",
+            json!({"reason": "Unauthorized: You do not have permissions to write to this Channel topic"}),
+        )
+        .await;
+    };
+    let payload = json!({"x": 1});
+    let (sent, ()) = tokio::join!(channel.broadcast("cursor", &payload), refuse);
+    let error = sent.unwrap_err();
+    assert_eq!(
+        (error.kind(), error.code()),
+        (ErrorKind::Server, Some("Unauthorized"))
+    );
+}

@@ -18,7 +18,15 @@ impl Machine {
         match message.event.as_str() {
             "phx_close" => self.receive_close(&message),
             "phx_error" => self.receive_channel_error(&message),
-            "phx_reply" => self.receive_join_reply(&message),
+            "phx_reply" => {
+                let pushed = message.ref_.as_deref().and_then(|ref_| {
+                    Some((ref_, self.channel_awaiting_reply(&message.topic, ref_)?))
+                });
+                match pushed {
+                    Some((ref_, channel)) => self.receive_push_reply(&message, ref_, channel),
+                    None => self.receive_join_reply(&message),
+                }
+            }
             _ => self.receive_frame(message),
         }
     }
@@ -108,6 +116,17 @@ impl Machine {
 /// The status of a reply, such as `"ok"` or `"error"`.
 pub(super) fn reply_status(message: &Message) -> Option<&str> {
     message.payload.get("status")?.as_str()
+}
+
+/// The reason an error reply to a push gives: its `response.error`, or else
+/// as [`reply_reason`], as supabase-swift's `pushReplyReason`.
+pub(super) fn push_reply_reason(message: &Message, default: &str) -> String {
+    message
+        .payload
+        .get("response")
+        .and_then(|response| response.get("error"))
+        .and_then(|error| error.as_str())
+        .map_or_else(|| reply_reason(message, default), str::to_owned)
 }
 
 /// The reason an error reply gives: its `response.reason`, or a `response`

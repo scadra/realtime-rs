@@ -240,6 +240,16 @@ impl RealtimeError {
         }
     }
 
+    /// The error of a push sent with `ack` that the server refused with
+    /// `reason`, as supabase-swift's `ackError`. A reason that starts with a
+    /// code sets [`RealtimeError::code`].
+    pub(crate) fn ack_error(reason: &str) -> Self {
+        RealtimeError {
+            code: parse_code(reason).map(str::to_owned),
+            ..RealtimeError::new(ErrorKind::Server, reason)
+        }
+    }
+
     /// What follows when the server refused a join with this error. An error
     /// that cannot be retried fails the subscribe.
     pub(crate) fn join_recovery(&self) -> JoinRecovery {

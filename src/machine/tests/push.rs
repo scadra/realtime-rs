@@ -1,8 +1,8 @@
 //! What a channel sends: broadcasts.
 
-use serde_json::Map;
+use serde_json::{Map, Value, json};
 
-use super::{CHANNEL, Harness, WIRE_TOPIC};
+use super::{CHANNEL, Harness, TOPIC, WIRE_TOPIC, server_message};
 use crate::{
     RealtimeChannelConfiguration, RealtimeError,
     machine::{ChannelId, Effect, Event, Outcome, SocketId, WaiterId},
@@ -14,7 +14,7 @@ use wasm_bindgen_test::wasm_bindgen_test as test;
 
 /// A call of `broadcast` of `cursor` with an empty payload on `channel`,
 /// for `waiter`.
-fn broadcast(channel: ChannelId, waiter: WaiterId) -> Event {
+pub(super) fn broadcast(channel: ChannelId, waiter: WaiterId) -> Event {
     broadcast_of("cursor", channel, waiter)
 }
 
@@ -226,5 +226,132 @@ fn sends_a_broadcast_of_raw_bytes() {
             },
             Effect::Resume(WaiterId(3), Outcome::Success),
         ]
+    );
+}
+
+/// A machine connected on socket 1 whose channel under test acknowledges
+/// broadcasts and joined with ref `"1"`.
+pub(super) fn acknowledging() -> Harness {
+    let mut harness = Harness::connected(SocketId(1));
+    harness.handle(Event::Subscribe {
+        channel: CHANNEL,
+        topic: TOPIC.to_owned(),
+        configuration: RealtimeChannelConfiguration::new().acknowledges_broadcasts(true),
+        waiter: WaiterId(2),
+    });
+    harness.handle(server_message(
+        Some("1"),
+        Some("1"),
+        "phx_reply",
+        json!({"status": "ok", "response": {}}),
+    ));
+    harness
+}
+
+/// The server's reply `payload` to the push `ref_` of the channel under
+/// test.
+pub(super) fn push_reply(ref_: &str, payload: Value) -> Event {
+    server_message(Some("1"), Some(ref_), "phx_reply", payload)
+}
+
+#[test]
+fn sends_an_acknowledged_broadcast_and_waits_for_the_reply() {
+    let mut harness = acknowledging();
+    assert_eq!(harness.handle(broadcast(CHANNEL, WaiterId(3))), [send("2")]);
+}
+
+#[test]
+fn resumes_an_acknowledged_broadcast_once_the_server_replies_ok() {
+    let mut harness = acknowledging();
+    harness.handle(broadcast(CHANNEL, WaiterId(3)));
+    assert_eq!(
+        harness.handle(push_reply("2", json!({"status": "ok", "response": {}}))),
+        [Effect::Resume(WaiterId(3), Outcome::Success)]
+    );
+}
+
+#[test]
+fn fails_an_acknowledged_broadcast_with_the_reason_of_an_error_reply() {
+    let mut harness = acknowledging();
+    harness.handle(broadcast(CHANNEL, WaiterId(3)));
+    assert_eq!(
+        harness.handle(push_reply(
+            "2",
+            json!({"status": "error", "response": {"reason": "Unauthorized: denied"}})
+        )),
+        [Effect::Resume(
+            WaiterId(3),
+            Outcome::Failure(RealtimeError::ack_error("Unauthorized: denied"))
+        )]
+    );
+}
+
+#[test]
+fn fails_an_acknowledged_broadcast_with_the_error_of_an_error_reply() {
+    let mut harness = acknowledging();
+    harness.handle(broadcast(CHANNEL, WaiterId(3)));
+    assert_eq!(
+        harness.handle(push_reply(
+            "2",
+            json!({"status": "error", "response": {"error": "too big", "reason": "other"}})
+        )),
+        [Effect::Resume(
+            WaiterId(3),
+            Outcome::Failure(RealtimeError::ack_error("too big"))
+        )]
+    );
+}
+
+#[test]
+fn fails_an_acknowledged_broadcast_with_a_default_reason_when_the_reply_gives_none() {
+    let mut harness = acknowledging();
+    harness.handle(broadcast(CHANNEL, WaiterId(3)));
+    assert_eq!(
+        harness.handle(push_reply("2", json!({"status": "error", "response": {}}))),
+        [Effect::Resume(
+            WaiterId(3),
+            Outcome::Failure(RealtimeError::ack_error("the server rejected the push"))
+        )]
+    );
+}
+
+#[test]
+fn keeps_waiting_after_a_reply_without_a_status() {
+    let mut harness = acknowledging();
+    harness.handle(broadcast(CHANNEL, WaiterId(3)));
+    harness.handle(push_reply("2", json!({"response": {}})));
+    assert_eq!(
+        harness.handle(push_reply("2", json!({"status": "ok", "response": {}}))),
+        [Effect::Resume(WaiterId(3), Outcome::Success)]
+    );
+}
+
+#[test]
+fn resumes_an_acknowledged_broadcast_once() {
+    let mut harness = acknowledging();
+    harness.handle(broadcast(CHANNEL, WaiterId(3)));
+    harness.handle(push_reply("2", json!({"status": "ok", "response": {}})));
+    assert_eq!(
+        harness.handle(push_reply("2", json!({"status": "ok", "response": {}}))),
+        []
+    );
+}
+
+#[test]
+fn ignores_a_reply_with_the_ref_of_a_pending_broadcast_on_another_topic() {
+    let mut harness = acknowledging();
+    harness.handle(broadcast(CHANNEL, WaiterId(3)));
+    let Value::Object(payload) = json!({"status": "ok", "response": {}}) else {
+        unreachable!("the payload is an object");
+    };
+    assert_eq!(
+        harness.handle(Event::MessageReceived(crate::protocol::Message {
+            join_ref: Some("1".to_owned()),
+            ref_: Some("2".to_owned()),
+            topic: "realtime:room:other".to_owned(),
+            event: "phx_reply".to_owned(),
+            payload,
+        })),
+        []
     );
 }

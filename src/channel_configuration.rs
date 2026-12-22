@@ -30,6 +30,7 @@
 #[must_use = "a configuration does nothing until a channel is created with it"]
 pub struct RealtimeChannelConfiguration {
     pub(crate) receives_own_broadcasts: bool,
+    pub(crate) acknowledges_broadcasts: bool,
 }
 
 impl RealtimeChannelConfiguration {
@@ -42,6 +43,19 @@ impl RealtimeChannelConfiguration {
     /// it. Defaults to `false`.
     pub fn receives_own_broadcasts(mut self, on: bool) -> Self {
         self.receives_own_broadcasts = on;
+        self
+    }
+
+    /// Sets whether [`RealtimeChannel::broadcast`](crate::RealtimeChannel::broadcast)
+    /// waits for the server to acknowledge each message. Defaults to
+    /// `false`.
+    ///
+    /// On a private channel the server refuses a broadcast that row level
+    /// security denies. With acknowledgements on, that broadcast fails with
+    /// [`ErrorKind::Server`](crate::ErrorKind::Server); with them off, the
+    /// refusal goes unseen.
+    pub fn acknowledges_broadcasts(mut self, on: bool) -> Self {
+        self.acknowledges_broadcasts = on;
         self
     }
 }

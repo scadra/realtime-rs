@@ -268,3 +268,14 @@ fn does_not_warn_of_a_typed_event_of_its_own() {
     let logs = logs_of(crate::broadcast::checked_event::<Cursor>);
     assert!(!logs.contains("WARN"), "{logs}");
 }
+
+#[test]
+fn logs_a_reply_to_a_push_without_a_status() {
+    let mut harness = super::push::acknowledging();
+    harness.handle(super::push::broadcast(CHANNEL, WaiterId(3)));
+    let logs = logs_of(|| harness.handle(super::push::push_reply("2", json!({"response": {}}))));
+    assert!(
+        logs.contains("DEBUG Dropping a reply without a status on 'room:lobby'"),
+        "{logs}"
+    );
+}

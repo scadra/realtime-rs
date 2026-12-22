@@ -42,7 +42,7 @@ fn join_payload(
 ) -> Map<String, Value> {
     let config = json!({
         "broadcast": {
-            "ack": false,
+            "ack": configuration.acknowledges_broadcasts,
             "self": configuration.receives_own_broadcasts,
             "replication_ready": false,
         },

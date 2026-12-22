@@ -382,6 +382,9 @@ struct ChannelRecord {
     subscribe_waiters: Vec<WaiterId>,
     /// The callers of `unsubscribe` waiting for the leave, in call order.
     leave_waiters: Vec<WaiterId>,
+    /// The callers of the pushes that wait for the server's reply, by the
+    /// ref of the push.
+    pending_pushes: BTreeMap<String, WaiterId>,
     /// Whether the client started the join in flight on its own, after a
     /// socket loss or a `phx_error`.
     is_automatic_rejoin: bool,
@@ -406,6 +409,7 @@ impl ChannelRecord {
             timed_out_join_ref: None,
             subscribe_waiters: Vec::new(),
             leave_waiters: Vec::new(),
+            pending_pushes: BTreeMap::new(),
             is_automatic_rejoin: false,
             is_removing: false,
             sent_access_token: None,

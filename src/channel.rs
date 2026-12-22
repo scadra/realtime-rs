@@ -164,7 +164,11 @@ impl RealtimeChannel {
 
     /// Sends `payload` to the channel's subscribers as the broadcast
     /// `event`, in a binary frame, and returns once the frame is queued for
-    /// the socket.
+    /// the socket, unless the channel
+    /// [acknowledges broadcasts](crate::RealtimeChannelConfiguration::acknowledges_broadcasts):
+    /// then it waits for the server's reply, and fails with
+    /// [`ErrorKind::Server`](crate::ErrorKind::Server) when the server
+    /// refuses the message.
     ///
     /// The channel must be subscribed. Fails with
     /// [`ErrorKind::NotSubscribed`](crate::ErrorKind::NotSubscribed)
@@ -250,7 +254,8 @@ impl RealtimeChannel {
     }
 
     /// Sends the broadcast `event` with `payload`, and waits until the frame
-    /// is queued or the call fails.
+    /// is queued, or acknowledged on a channel that asks for it, or the call
+    /// fails.
     async fn send_broadcast(&self, event: String, payload: FramePayload) -> Result<()> {
         let outcome = self
             .wait_for(|waiter, reply| Input::Broadcast {

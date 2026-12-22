@@ -61,6 +61,29 @@ fn sends_a_join_that_asks_for_the_own_broadcasts_of_the_client() {
 }
 
 #[test]
+fn sends_a_join_that_asks_for_acknowledged_broadcasts() {
+    let mut harness = Harness::connected(SocketId(1));
+    let configuration = RealtimeChannelConfiguration::new().acknowledges_broadcasts(true);
+    let Effect::Send(mut message) = join("1") else {
+        unreachable!("a join is a send");
+    };
+    message.payload["config"]["broadcast"]["ack"] = json!(true);
+    assert_eq!(
+        harness.handle(Event::Subscribe {
+            channel: CHANNEL,
+            topic: TOPIC.to_owned(),
+            configuration,
+            waiter: WaiterId(2),
+        }),
+        [
+            channel_status(RealtimeChannelStatus::Subscribing { attempt: 1 }),
+            Effect::Send(message),
+            schedule_join_timeout("1"),
+        ]
+    );
+}
+
+#[test]
 fn resumes_the_caller_when_the_server_confirms_the_join() {
     let mut harness = joining();
     assert_eq!(
