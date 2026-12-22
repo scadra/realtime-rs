@@ -556,6 +556,18 @@ async fn joins_with_the_configuration_of_the_channel() {
 }
 
 #[tokio::test]
+async fn keeps_the_configuration_of_the_live_channel_of_a_topic() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let _first = client.channel_with(
+        "room:lobby",
+        RealtimeChannelConfiguration::new().receives_own_broadcasts(true),
+    );
+    let join = join_of(&server, &client.channel("room:lobby")).await;
+    assert_eq!(join[4]["config"]["broadcast"]["self"], json!(true));
+}
+
+#[tokio::test]
 async fn joins_with_the_token_the_callback_returns() {
     let server = Server::start().await;
     let client = client_with_callback(&server, Ok(Some("user-jwt")));

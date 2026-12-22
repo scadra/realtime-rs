@@ -323,6 +323,10 @@ impl RealtimeClient {
 
     /// The channel of `topic`, as [`RealtimeClient::channel`], with
     /// `configuration` when the call creates it.
+    ///
+    /// The live channel of `topic` keeps its own configuration: when it is
+    /// another one, the call logs a warning and returns the channel
+    /// unchanged. Remove the channel first to change its configuration.
     pub fn channel_with(
         &self,
         topic: impl Into<String>,
@@ -335,6 +339,13 @@ impl RealtimeClient {
             .iter()
             .find(|entry| entry.channel.topic() == topic)
         {
+            if *entry.channel.configuration() != configuration {
+                tracing::warn!(
+                    "Channel \"{topic}\" already exists with a different configuration. The \
+                     existing channel is returned unchanged; remove it first to change its \
+                     configuration."
+                );
+            }
             return entry.channel.clone();
         }
         registry.last_id += 1;

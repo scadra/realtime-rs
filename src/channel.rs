@@ -104,6 +104,11 @@ impl RealtimeChannel {
         &self.inner.topic
     }
 
+    /// The options the channel joins with.
+    pub(crate) fn configuration(&self) -> &RealtimeChannelConfiguration {
+        &self.inner.configuration
+    }
+
     /// The last status of the channel. A channel that
     /// [`RealtimeClient::remove_channel`](crate::RealtimeClient::remove_channel)
     /// or the server removed reads [`RealtimeChannelStatus::Unsubscribed`].

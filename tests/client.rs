@@ -12,7 +12,8 @@ use common::{HangingTransport, Server, WAIT, read_close, read_text};
 use futures_util::SinkExt;
 use serde_json::json;
 use supabase_realtime::{
-    ErrorKind, HeartbeatEvent, RealtimeClient, RealtimeClientStatus, RealtimeServerLogLevel,
+    ErrorKind, HeartbeatEvent, RealtimeChannelConfiguration, RealtimeClient, RealtimeClientStatus,
+    RealtimeServerLogLevel,
 };
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::{
@@ -594,4 +595,34 @@ async fn logs_a_binary_frame_that_does_not_decode() {
         logs.contains("ERROR Failed to decode binary frame"),
         "{logs}"
     );
+}
+
+#[tokio::test]
+async fn warns_of_a_channel_asked_with_another_configuration_than_the_live_one() {
+    let logs = Logs::capture();
+    let client = RealtimeClient::new("http://127.0.0.1:1/realtime/v1", "anon-key").unwrap();
+    let _first = client.channel("room:lobby");
+    let _second = client.channel_with(
+        "room:lobby",
+        RealtimeChannelConfiguration::new().receives_own_broadcasts(true),
+    );
+    let logs = logs.text();
+    assert!(
+        logs.contains(
+            "WARN Channel \"room:lobby\" already exists with a different configuration. The \
+             existing channel is returned unchanged; remove it first to change its \
+             configuration."
+        ),
+        "{logs}"
+    );
+}
+
+#[tokio::test]
+async fn does_not_warn_of_a_channel_asked_with_the_configuration_of_the_live_one() {
+    let logs = Logs::capture();
+    let client = RealtimeClient::new("http://127.0.0.1:1/realtime/v1", "anon-key").unwrap();
+    let _first = client.channel("room:lobby");
+    let _second = client.channel_with("room:lobby", RealtimeChannelConfiguration::new());
+    let logs = logs.text();
+    assert!(!logs.contains("WARN"), "{logs}");
 }
