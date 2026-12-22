@@ -57,6 +57,34 @@ jobs:
       - name: Package dry run
         run: cargo publish --dry-run --locked --all-features
 
+  commits:
+    name: Commit messages
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The whole history, to read the commits of the push or the PR.
+          fetch-depth: 0
+
+      # The commits of the pull request, or of the push. A force push has no
+      # earlier commit to start from, so only its last commit is checked, and
+      # none when that commit is a merge.
+      - name: Check the commit messages
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ -n "$BASE" ]; then
+            range="$BASE..$HEAD"
+          elif git merge-base --is-ancestor "$BEFORE" "$HEAD" 2>/dev/null; then
+            range="$BEFORE..$HEAD"
+          else
+            range="$HEAD^!"
+          fi
+          scripts/check-commits.sh "$range"
+
   deny:
     name: cargo-deny
     runs-on: ubuntu-latest

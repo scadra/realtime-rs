@@ -67,9 +67,15 @@ next version, and groups them in the changelog as set in `release-plz.toml`:
 
 - `feat: ...` a new feature (minor release). Raising the MSRV is a `feat`.
 - `fix: ...` a bug fix (patch release).
-- A breaking change gets a `!` (`feat!: ...`) or a `BREAKING CHANGE:` footer.
+- `docs: ...` a change to the docs, listed in the changelog.
+- A breaking change gets a `!` (`feat!: ...`).
 - `test:`, `ci:`, `refactor:` and `chore:` commits do not show up in the
   changelog.
+
+A message is one line of `type: subject`, with no scope and no body: the
+subject is in lowercase, has no final period, and the line is 72 characters
+at most. CI checks the commits of each push and pull request with
+`scripts/check-commits.sh <range>`.
 
 ## License
 
