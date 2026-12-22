@@ -6,6 +6,8 @@
 # skipped.
 #
 #   scripts/check-commits.sh <range>    checks each commit of a git range
+#   scripts/check-commits.sh --file F   checks the message being written in
+#                                       F, as the commit-msg hook does
 #
 # Prints each fault and exits 1 when there is one.
 set -eu
@@ -39,6 +41,23 @@ fault_of() {
         if (length(characters) > 72) { print "the subject is " length(characters) " characters, over 72"; exit }
     }'
 }
+
+if [ "${1:-}" = "--file" ]; then
+    # A merge, which the range mode skips too, keeps the message git writes.
+    if [ -f "$(git rev-parse --git-dir)/MERGE_HEAD" ]; then
+        exit 0
+    fi
+    # The editor template: the diff of `git commit -v` below the scissors
+    # line, and the comment lines in the comment character of the config.
+    # With `-m`, git keeps a comment line in the message, and so does this
+    # check; CI then refuses the second line.
+    fault=$(sed '/^. -\{24\} >8 -\{24\}$/,$d' "$2" | git stripspace --strip-comments | fault_of)
+    if [ -n "$fault" ]; then
+        echo "commit message: $fault" >&2
+        exit 1
+    fi
+    exit 0
+fi
 
 failed=0
 # An assignment of its own, so that a failing git stops the script.

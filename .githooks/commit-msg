@@ -1,0 +1,4 @@
+#!/bin/sh
+# Refuses a commit message that breaks the commit rule, before the commit.
+# Turn it on with `git config core.hooksPath .githooks`.
+exec "$(git rev-parse --show-toplevel)/scripts/check-commits.sh" --file "$1"

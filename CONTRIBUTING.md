@@ -75,7 +75,14 @@ next version, and groups them in the changelog as set in `release-plz.toml`:
 A message is one line of `type: subject`, with no scope and no body: the
 subject is in lowercase, has no final period, and the line is 72 characters
 at most. CI checks the commits of each push and pull request with
-`scripts/check-commits.sh <range>`.
+`scripts/check-commits.sh <range>`. A hook runs the same check on each
+message you write with `git commit`; git does not run it for a
+cherry-pick or an unedited squash, so CI stays the final check. Turn it on
+once per clone:
+
+```sh
+git config core.hooksPath .githooks
+```
 
 ## License
 
