@@ -179,9 +179,11 @@ impl RealtimeChannel {
     /// with [`ErrorKind::NotSubscribed`](crate::ErrorKind::NotSubscribed)
     /// once it is unsubscribed without the server closing it, with
     /// [`ErrorKind::ChannelError`](crate::ErrorKind::ChannelError) when the
-    /// server reports an error on it, and with
+    /// server reports an error on it, with
     /// [`ErrorKind::ChannelClosedByServer`](crate::ErrorKind::ChannelClosedByServer)
-    /// when the server closes it. Dropping the call stops the wait, not the
+    /// when the server closes it, and with
+    /// [`ErrorKind::NotConnected`](crate::ErrorKind::NotConnected) when the
+    /// socket goes away. Dropping the call stops the wait, not the
     /// frame.
     ///
     /// The channel must be subscribed. Fails with

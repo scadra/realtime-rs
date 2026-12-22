@@ -538,3 +538,61 @@ fn fails_the_acknowledged_broadcasts_of_a_channel_whose_leave_times_out() {
         ]
     );
 }
+
+/// The socket closing with no code and no reason.
+fn socket_closed() -> Event {
+    Event::SocketClosed {
+        code: None,
+        reason: None,
+    }
+}
+
+/// The effects of the client on [`socket_closed`], before those of its
+/// channels.
+fn lost_socket() -> Vec<Effect> {
+    vec![
+        Effect::PublishClientStatus(crate::RealtimeClientStatus::Reconnecting {
+            attempt: 1,
+            retry_in: std::time::Duration::from_millis(500),
+            last_error: RealtimeError::socket_closed(None, None),
+        }),
+        Effect::StopSocketLoops,
+        Effect::Schedule(TimerId::Reconnect, std::time::Duration::from_millis(500)),
+        Effect::Cancel(TimerId::Heartbeat),
+    ]
+}
+
+#[test]
+fn fails_the_acknowledged_broadcasts_of_a_subscribed_channel_that_loses_its_socket() {
+    let mut harness = acknowledging();
+    harness.handle(broadcast(CHANNEL, WaiterId(3)));
+    let mut expected = lost_socket();
+    expected.extend([
+        Effect::Resume(
+            WaiterId(3),
+            Outcome::Failure(RealtimeError::not_connected()),
+        ),
+        Effect::Cancel(push_timeout("2")),
+        super::channel_status(RealtimeChannelStatus::Subscribing { attempt: 1 }),
+    ]);
+    assert_eq!(harness.handle(socket_closed()), expected);
+}
+
+#[test]
+fn fails_the_acknowledged_broadcasts_of_a_leaving_channel_that_loses_its_socket() {
+    let mut harness = acknowledging();
+    harness.handle(broadcast(CHANNEL, WaiterId(3)));
+    harness.handle(super::unsubscribe(WaiterId(4)));
+    let mut expected = lost_socket();
+    expected.extend([
+        Effect::Resume(WaiterId(4), Outcome::Success),
+        Effect::Resume(
+            WaiterId(3),
+            Outcome::Failure(RealtimeError::not_connected()),
+        ),
+        Effect::Cancel(push_timeout("2")),
+        super::channel_status(RealtimeChannelStatus::Unsubscribed),
+        Effect::Cancel(super::leave_timeout("3")),
+    ]);
+    assert_eq!(harness.handle(socket_closed()), expected);
+}

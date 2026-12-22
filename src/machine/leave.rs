@@ -416,26 +416,35 @@ impl Machine {
     /// Moves the channels on once the socket went away without a
     /// `disconnect`: a join in flight, waiting for a token or to retry, and a
     /// subscribed channel, wait for the next socket, which joins them once, and a leave
-    /// is over.
+    /// is over. A push waiting for a reply fails with
+    /// [`ErrorKind::NotConnected`](crate::ErrorKind::NotConnected).
     fn channels_lost_socket(&mut self) -> Vec<Effect> {
         let channels: Vec<_> = self.channels.keys().copied().collect();
         let mut effects = Vec::new();
+        let not_connected = RealtimeError::not_connected();
         for channel in channels {
+            if matches!(
+                self.channels.get(&channel).map(|record| &record.phase),
+                Some(Phase::Leaving { .. })
+            ) {
+                effects.extend(self.leave_ended(channel, Some(&not_connected), true));
+                continue;
+            }
+            effects.extend(self.fail_pending_pushes(channel, &not_connected));
             let Some(record) = self.channels.get_mut(&channel) else {
                 continue;
             };
             let attempt = match record.phase {
-                Phase::Leaving { .. } => {
-                    effects.extend(self.leave_ended(channel, None, true));
-                    continue;
-                }
                 Phase::Joining { attempt, .. } | Phase::RefreshingToken { attempt } => attempt,
                 Phase::WaitingToRetry { attempt, .. } => attempt + 1,
                 Phase::Subscribed { .. } => {
                     record.is_automatic_rejoin = true;
                     1
                 }
-                Phase::Unsubscribed | Phase::WaitingForSocket { .. } | Phase::Failed(_) => continue,
+                Phase::Unsubscribed
+                | Phase::WaitingForSocket { .. }
+                | Phase::Leaving { .. }
+                | Phase::Failed(_) => continue,
             };
             effects.extend(self.wait_for_next_socket(channel, attempt));
         }
