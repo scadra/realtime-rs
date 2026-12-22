@@ -488,3 +488,37 @@ fn fails_the_acknowledged_broadcasts_of_a_channel_the_server_reports_an_error_on
         ]
     );
 }
+
+#[test]
+fn fails_the_acknowledged_broadcasts_of_a_subscribed_channel_the_server_closes() {
+    let mut harness = acknowledging();
+    harness.handle(broadcast(CHANNEL, WaiterId(3)));
+    let closed = RealtimeError::channel_closed_by_server();
+    assert_eq!(
+        harness.handle(server_message(Some("1"), Some("1"), "phx_close", json!({}))),
+        [
+            Effect::Resume(WaiterId(3), Outcome::Failure(closed)),
+            Effect::Cancel(push_timeout("2")),
+            super::channel_status(RealtimeChannelStatus::Unsubscribed),
+            Effect::FinishChannel(CHANNEL),
+        ]
+    );
+}
+
+#[test]
+fn fails_the_acknowledged_broadcasts_of_a_leaving_channel_the_server_closes() {
+    let mut harness = acknowledging();
+    harness.handle(broadcast(CHANNEL, WaiterId(3)));
+    harness.handle(super::unsubscribe(WaiterId(4)));
+    let closed = RealtimeError::channel_closed_by_server();
+    assert_eq!(
+        harness.handle(server_message(Some("1"), Some("3"), "phx_close", json!({}))),
+        [
+            Effect::Resume(WaiterId(4), Outcome::Success),
+            Effect::Resume(WaiterId(3), Outcome::Failure(closed)),
+            Effect::Cancel(push_timeout("2")),
+            super::channel_status(RealtimeChannelStatus::Unsubscribed),
+            Effect::Cancel(super::leave_timeout("3")),
+        ]
+    );
+}

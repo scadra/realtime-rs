@@ -1080,3 +1080,16 @@ async fn fails_an_acknowledged_broadcast_of_a_channel_the_server_reports_an_erro
     let (sent, ()) = tokio::join!(channel.broadcast("cursor", &payload), error);
     assert_eq!(sent.unwrap_err().kind(), ErrorKind::ChannelError);
 }
+
+#[tokio::test]
+async fn fails_an_acknowledged_broadcast_of_a_channel_the_server_closes() {
+    let server = Server::start().await;
+    let (_client, channel, mut socket) = subscribed_acknowledging(&server).await;
+    let closed = async {
+        read_binary(&mut socket).await;
+        close(&mut socket, "1", "1").await;
+    };
+    let payload = json!({"x": 1});
+    let (sent, ()) = tokio::join!(channel.broadcast("cursor", &payload), closed);
+    assert_eq!(sent.unwrap_err().kind(), ErrorKind::ChannelClosedByServer);
+}
