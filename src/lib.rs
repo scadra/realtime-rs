@@ -36,6 +36,7 @@
 
 mod broadcast;
 mod channel;
+mod channel_configuration;
 mod client;
 mod endpoint;
 mod error;
@@ -49,6 +50,7 @@ mod transport;
 
 pub use broadcast::{BroadcastEvent, BroadcastMessage, BroadcastPayload, TypedBroadcastMessage};
 pub use channel::{Broadcasts, ChannelStatusChanges, RealtimeChannel, TypedBroadcasts};
+pub use channel_configuration::RealtimeChannelConfiguration;
 pub use client::{Heartbeats, RealtimeClient, RealtimeClientBuilder, StatusChanges};
 pub use error::{ErrorKind, RealtimeError, Result};
 pub use futures_core;

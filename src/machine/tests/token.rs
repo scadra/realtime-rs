@@ -149,6 +149,7 @@ fn sends_a_new_token_to_each_channel_in_id_order() {
     harness.handle(Event::Subscribe {
         channel: other,
         topic: "room:other".to_owned(),
+        configuration: RealtimeChannelConfiguration::default(),
         waiter: WaiterId(3),
     });
     let Value::Object(payload) = json!({"access_token": "t1"}) else {

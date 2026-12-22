@@ -16,8 +16,8 @@ use futures_util::{
 use tokio::sync::{self, mpsc, oneshot};
 
 use crate::{
-    HeartbeatEvent, RealtimeClientStatus, Result, WebSocketConnection, WebSocketEvent,
-    WebSocketFrame, WebSocketSink, WebSocketTransport,
+    HeartbeatEvent, RealtimeChannelConfiguration, RealtimeClientStatus, Result,
+    WebSocketConnection, WebSocketEvent, WebSocketFrame, WebSocketSink, WebSocketTransport,
     client::{AccessTokenCallback, Registry},
     machine::{
         AccessToken, ChannelId, CoreTime, Effect, Event, Machine, Options, Outcome, SocketId,
@@ -148,6 +148,8 @@ pub(crate) enum Input {
         channel: ChannelId,
         /// Its topic.
         topic: String,
+        /// Its options.
+        configuration: RealtimeChannelConfiguration,
         /// The caller.
         waiter: WaiterId,
         /// Where the outcome goes.
@@ -379,6 +381,7 @@ impl Shell {
             Input::Subscribe {
                 channel,
                 topic,
+                configuration,
                 waiter,
                 reply,
             } => {
@@ -386,6 +389,7 @@ impl Shell {
                 self.apply(Event::Subscribe {
                     channel,
                     topic,
+                    configuration,
                     waiter,
                 });
             }

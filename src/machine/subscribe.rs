@@ -9,7 +9,7 @@ use super::{
     AccessToken, ChannelId, ChannelRecord, Connection, Effect, Event, Machine, Outcome, Phase,
     TimerId, WaiterId, inbound,
 };
-use crate::{RealtimeError, error::JoinRecovery, protocol::Message};
+use crate::{RealtimeChannelConfiguration, RealtimeError, error::JoinRecovery, protocol::Message};
 
 /// The waits between join attempts after a timeout, a lost connection, or a
 /// join error that may pass, as supabase-swift's `rejoinBackoff`. The last
@@ -31,13 +31,21 @@ pub(super) fn rejoin_delay(attempt: u32) -> Duration {
     REJOIN_STEPS[step.min(REJOIN_STEPS.len() - 1)]
 }
 
-/// The payload of a `phx_join`, with the defaults of supabase-swift's
-/// `RealtimeJoinConfig`, and `access_token` when a token is set. The options
-/// of broadcast, presence, Postgres changes and private channels come with
-/// their issues.
-fn join_payload(version: &str, access_token: Option<&AccessToken>) -> Map<String, Value> {
+/// The payload of a `phx_join`, as supabase-swift's `RealtimeJoinConfig`
+/// encodes `configuration`, and `access_token` when a token is set. The
+/// other options of broadcast, presence, Postgres changes and private
+/// channels come with their issues.
+fn join_payload(
+    version: &str,
+    configuration: &RealtimeChannelConfiguration,
+    access_token: Option<&AccessToken>,
+) -> Map<String, Value> {
     let config = json!({
-        "broadcast": {"ack": false, "self": false, "replication_ready": false},
+        "broadcast": {
+            "ack": false,
+            "self": configuration.receives_own_broadcasts,
+            "replication_ready": false,
+        },
         "presence": {"key": "", "enabled": false},
         "postgres_changes": [],
         "private": false,
@@ -54,11 +62,13 @@ fn join_payload(version: &str, access_token: Option<&AccessToken>) -> Map<String
 
 impl Machine {
     /// Starts a subscription, or joins the one in flight. A subscribed
-    /// channel resumes the caller at once.
+    /// channel resumes the caller at once. A channel keeps the
+    /// `configuration` of its first subscribe.
     pub(super) fn subscribe(
         &mut self,
         channel: ChannelId,
         topic: &str,
+        configuration: RealtimeChannelConfiguration,
         waiter: WaiterId,
     ) -> Vec<Effect> {
         if !self.registered.contains(&channel) {
@@ -76,7 +86,7 @@ impl Machine {
         let record = self
             .channels
             .entry(channel)
-            .or_insert_with(|| ChannelRecord::new(topic));
+            .or_insert_with(|| ChannelRecord::new(topic, configuration));
         effects.extend(match record.phase {
             Phase::Subscribed { .. } => {
                 tracing::debug!("Subscribe no-op for channel '{topic}': already subscribed");
@@ -140,7 +150,11 @@ impl Machine {
             "Sending phx_join for channel '{}' (ref: {ref_}, attempt: {attempt})",
             super::topic(&topic)
         );
-        let payload = join_payload(&self.options.version, self.tokens.token());
+        let payload = join_payload(
+            &self.options.version,
+            &record.configuration,
+            self.tokens.token(),
+        );
         let mut effects = self.set_phase(
             channel,
             Phase::Joining {

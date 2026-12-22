@@ -6,10 +6,10 @@ use std::future::Future;
 
 use supabase_realtime::{
     BroadcastMessage, BroadcastPayload, Broadcasts, ChannelStatusChanges, ErrorKind,
-    HeartbeatEvent, Heartbeats, RealtimeChannel, RealtimeChannelStatus, RealtimeClient,
-    RealtimeClientBuilder, RealtimeClientStatus, RealtimeError, RealtimeServerLogLevel,
-    StatusChanges, TypedBroadcastMessage, TypedBroadcasts, WebSocketConnection, WebSocketEvent,
-    WebSocketFrame,
+    HeartbeatEvent, Heartbeats, RealtimeChannel, RealtimeChannelConfiguration,
+    RealtimeChannelStatus, RealtimeClient, RealtimeClientBuilder, RealtimeClientStatus,
+    RealtimeError, RealtimeServerLogLevel, StatusChanges, TypedBroadcastMessage, TypedBroadcasts,
+    WebSocketConnection, WebSocketEvent, WebSocketFrame,
 };
 // On wasm32 the tests run in Node and in Chrome under wasm-bindgen-test.
 #[cfg(target_arch = "wasm32")]
@@ -47,6 +47,7 @@ fn the_public_types_are_send_and_sync() {
     send_sync::<RealtimeError>();
     send_sync::<RealtimeServerLogLevel>();
     send_sync::<StatusChanges>();
+    send_sync::<RealtimeChannelConfiguration>();
     // A type that is neither `Send` nor `Sync` as the event type.
     send_sync::<TypedBroadcastMessage<std::rc::Rc<()>>>();
     send_sync::<TypedBroadcasts<std::rc::Rc<()>>>();

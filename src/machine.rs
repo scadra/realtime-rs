@@ -23,7 +23,8 @@ use std::{
 };
 
 use crate::{
-    BroadcastMessage, HeartbeatEvent, RealtimeChannelStatus, RealtimeClientStatus, RealtimeError,
+    BroadcastMessage, HeartbeatEvent, RealtimeChannelConfiguration, RealtimeChannelStatus,
+    RealtimeClientStatus, RealtimeError,
     protocol::{DecodedBroadcast, FramePayload, Message},
 };
 
@@ -182,6 +183,9 @@ pub(crate) enum Event {
         channel: ChannelId,
         /// Its topic, without the `realtime:` prefix.
         topic: String,
+        /// Its options, which the record of the channel keeps from its
+        /// first subscribe.
+        configuration: RealtimeChannelConfiguration,
         /// The caller, which resumes once the join is confirmed or fails.
         waiter: WaiterId,
     },
@@ -368,6 +372,8 @@ pub(crate) struct Options {
 struct ChannelRecord {
     /// The topic on the WebSocket, with the `realtime:` prefix.
     wire_topic: String,
+    /// The options the channel joins with.
+    configuration: RealtimeChannelConfiguration,
     phase: Phase,
     /// The ref of the join that timed out while the channel waits to rejoin.
     /// A late `ok` for it still confirms the join.
@@ -391,10 +397,11 @@ struct ChannelRecord {
 }
 
 impl ChannelRecord {
-    /// A channel of `topic` that has not joined.
-    fn new(topic: &str) -> Self {
+    /// A channel of `topic` with `configuration` that has not joined.
+    fn new(topic: &str, configuration: RealtimeChannelConfiguration) -> Self {
         ChannelRecord {
             wire_topic: format!("realtime:{topic}"),
+            configuration,
             phase: Phase::Unsubscribed,
             timed_out_join_ref: None,
             subscribe_waiters: Vec::new(),
@@ -678,8 +685,9 @@ impl Machine {
             Event::Subscribe {
                 channel,
                 topic,
+                configuration,
                 waiter,
-            } => self.subscribe(channel, &topic, waiter),
+            } => self.subscribe(channel, &topic, configuration, waiter),
             Event::Unsubscribe { channel, waiter } => self.unsubscribe(channel, waiter),
             Event::ChannelCreated(channel) => {
                 self.registered.insert(channel);

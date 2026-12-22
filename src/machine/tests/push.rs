@@ -4,7 +4,7 @@ use serde_json::Map;
 
 use super::{CHANNEL, Harness, WIRE_TOPIC};
 use crate::{
-    RealtimeError,
+    RealtimeChannelConfiguration, RealtimeError,
     machine::{ChannelId, Effect, Event, Outcome, SocketId, WaiterId},
     protocol::FramePayload,
 };
@@ -157,6 +157,7 @@ fn subscribed_to(topic: &str) -> Harness {
     harness.handle(Event::Subscribe {
         channel: ChannelId(2),
         topic: topic.to_owned(),
+        configuration: RealtimeChannelConfiguration::default(),
         waiter: WaiterId(2),
     });
     let serde_json::Value::Object(payload) = serde_json::json!({"status": "ok", "response": {}})

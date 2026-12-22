@@ -12,8 +12,8 @@ use common::{Server, ServerSocket, WAIT, read_binary, read_close, read_text};
 use futures_util::SinkExt;
 use serde_json::{Value, json};
 use supabase_realtime::{
-    BroadcastEvent, BroadcastPayload, ErrorKind, RealtimeChannelStatus, RealtimeClient,
-    RealtimeClientStatus,
+    BroadcastEvent, BroadcastPayload, ErrorKind, RealtimeChannelConfiguration,
+    RealtimeChannelStatus, RealtimeClient, RealtimeClientStatus,
 };
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
@@ -538,6 +538,21 @@ async fn join_of(server: &Server, channel: &supabase_realtime::RealtimeChannel) 
     let (subscribed, (join, _socket)) = tokio::join!(channel.subscribe(), joined);
     subscribed.unwrap();
     join
+}
+
+#[tokio::test]
+async fn joins_with_the_configuration_of_the_channel() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel_with(
+        "room:lobby",
+        RealtimeChannelConfiguration::new().receives_own_broadcasts(true),
+    );
+    let join = join_of(&server, &channel).await;
+    assert_eq!(
+        join[4]["config"]["broadcast"],
+        json!({"ack": false, "self": true, "replication_ready": false})
+    );
 }
 
 #[tokio::test]

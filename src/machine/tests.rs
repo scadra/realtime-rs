@@ -10,7 +10,8 @@ use super::{
     WaiterId,
 };
 use crate::{
-    ErrorKind, RealtimeChannelStatus, RealtimeClientStatus, RealtimeError, protocol::Message,
+    ErrorKind, RealtimeChannelConfiguration, RealtimeChannelStatus, RealtimeClientStatus,
+    RealtimeError, protocol::Message,
 };
 
 mod broadcast;
@@ -165,6 +166,7 @@ fn subscribe(waiter: WaiterId) -> Event {
     Event::Subscribe {
         channel: CHANNEL,
         topic: TOPIC.to_owned(),
+        configuration: RealtimeChannelConfiguration::default(),
         waiter,
     }
 }

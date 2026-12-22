@@ -17,9 +17,9 @@ use futures_util::future::join_all;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{
-    BroadcastMessage, ErrorKind, HeartbeatEvent, RealtimeChannel, RealtimeChannelStatus,
-    RealtimeClientStatus, RealtimeError, RealtimeServerLogLevel, Result, WebSocketTransport,
-    endpoint,
+    BroadcastMessage, ErrorKind, HeartbeatEvent, RealtimeChannel, RealtimeChannelConfiguration,
+    RealtimeChannelStatus, RealtimeClientStatus, RealtimeError, RealtimeServerLogLevel, Result,
+    WebSocketTransport, endpoint,
     machine::{AccessToken, ChannelId, Delivery, Options, Outcome, WaiterId},
     shell::{self, Input, Shell},
 };
@@ -314,9 +314,20 @@ impl RealtimeClient {
     }
 
     /// The channel of `topic`, such as `"room:lobby"`: the live one this
-    /// client created for it, or a new one that has not joined. It does not
-    /// subscribe: call [`RealtimeChannel::subscribe`].
+    /// client created for it, or a new one that has not joined, with the
+    /// default [`RealtimeChannelConfiguration`]. It does not subscribe: call
+    /// [`RealtimeChannel::subscribe`].
     pub fn channel(&self, topic: impl Into<String>) -> RealtimeChannel {
+        self.channel_with(topic, RealtimeChannelConfiguration::default())
+    }
+
+    /// The channel of `topic`, as [`RealtimeClient::channel`], with
+    /// `configuration` when the call creates it.
+    pub fn channel_with(
+        &self,
+        topic: impl Into<String>,
+        configuration: RealtimeChannelConfiguration,
+    ) -> RealtimeChannel {
         let topic = topic.into();
         let mut registry = self.inner.registry();
         if let Some(entry) = registry
@@ -328,7 +339,7 @@ impl RealtimeClient {
         }
         registry.last_id += 1;
         let id = ChannelId(registry.last_id);
-        let channel = RealtimeChannel::new(id, topic, Arc::downgrade(&self.inner));
+        let channel = RealtimeChannel::new(id, topic, configuration, Arc::downgrade(&self.inner));
         registry.entries.push(Registered {
             channel: channel.clone(),
             subscribers: Vec::new(),
@@ -861,6 +872,7 @@ mod tests {
         let channel = RealtimeChannel::new(
             ChannelId(1),
             "room:lobby".to_owned(),
+            RealtimeChannelConfiguration::default(),
             std::sync::Weak::new(),
         );
         let mut registry = Registry::default();

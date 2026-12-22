@@ -15,8 +15,8 @@ use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{
-    BroadcastEvent, BroadcastMessage, RealtimeChannelStatus, RealtimeError, Result,
-    TypedBroadcastMessage,
+    BroadcastEvent, BroadcastMessage, RealtimeChannelConfiguration, RealtimeChannelStatus,
+    RealtimeError, Result, TypedBroadcastMessage,
     broadcast::checked_event,
     client::{Inner, wait},
     machine::{ChannelId, Outcome, WaiterId},
@@ -53,6 +53,8 @@ struct ChannelInner {
     id: ChannelId,
     /// The topic, without the `realtime:` prefix.
     topic: String,
+    /// The options the channel joins with.
+    configuration: RealtimeChannelConfiguration,
     /// The last status the shell published for the channel, or
     /// [`RealtimeChannelStatus::Unsubscribed`] once it is spent.
     status: Mutex<RealtimeChannelStatus>,
@@ -61,11 +63,17 @@ struct ChannelInner {
 
 impl RealtimeChannel {
     /// An unsubscribed channel of `topic`, with the id `id`.
-    pub(crate) fn new(id: ChannelId, topic: String, client: Weak<Inner>) -> Self {
+    pub(crate) fn new(
+        id: ChannelId,
+        topic: String,
+        configuration: RealtimeChannelConfiguration,
+        client: Weak<Inner>,
+    ) -> Self {
         RealtimeChannel {
             inner: Arc::new(ChannelInner {
                 id,
                 topic,
+                configuration,
                 status: Mutex::new(RealtimeChannelStatus::Unsubscribed),
                 client,
             }),
@@ -332,6 +340,7 @@ impl RealtimeChannel {
             .wait_for(|waiter, reply| Input::Subscribe {
                 channel: self.inner.id,
                 topic: self.inner.topic.clone(),
+                configuration: self.inner.configuration.clone(),
                 waiter,
                 reply,
             })
