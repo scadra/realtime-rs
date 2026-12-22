@@ -466,3 +466,25 @@ fn fails_the_acknowledged_broadcasts_of_a_removed_channel_in_order() {
     ]);
     assert_eq!(effects, expected);
 }
+
+#[test]
+fn fails_the_acknowledged_broadcasts_of_a_channel_the_server_reports_an_error_on() {
+    let mut harness = acknowledging();
+    harness.handle(broadcast(CHANNEL, WaiterId(3)));
+    assert_eq!(
+        harness.handle(server_message(Some("1"), Some("1"), "phx_error", json!({}))),
+        [
+            Effect::Resume(
+                WaiterId(3),
+                Outcome::Failure(RealtimeError::channel_error())
+            ),
+            Effect::Cancel(push_timeout("2")),
+            super::channel_status(RealtimeChannelStatus::Resubscribing {
+                attempt: 1,
+                retry_in: std::time::Duration::from_secs(1),
+                last_error: RealtimeError::channel_error(),
+            }),
+            Effect::Schedule(super::REJOIN, std::time::Duration::from_secs(1)),
+        ]
+    );
+}

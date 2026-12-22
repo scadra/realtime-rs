@@ -282,7 +282,9 @@ impl Machine {
 
     /// Applies `phx_error` for the current join of its channel, as
     /// supabase-js does: the server lost the join, so a subscribed channel or
-    /// a join in flight waits and joins again.
+    /// a join in flight waits and joins again, and the pushes waiting for a
+    /// reply fail with
+    /// [`ErrorKind::ChannelError`](crate::ErrorKind::ChannelError).
     pub(super) fn receive_channel_error(&mut self, message: &Message) -> Vec<Effect> {
         let Some(channel) = self.route(message, message.join_ref.as_deref()) else {
             return Vec::new();
@@ -314,8 +316,8 @@ impl Machine {
             }
         };
         let timer = record.phase.timer(channel);
-        let mut effects =
-            self.join_attempt_failed(channel, attempt, RealtimeError::channel_error());
+        let mut effects = self.fail_pending_pushes(channel, &RealtimeError::channel_error());
+        effects.extend(self.join_attempt_failed(channel, attempt, RealtimeError::channel_error()));
         effects.extend(timer.map(Effect::Cancel));
         effects
     }
