@@ -1,7 +1,7 @@
 //! What a subscribed channel sends, as supabase-swift's
 //! `RealtimeCore+Push.swift`.
 
-use super::{ChannelId, Effect, Machine, Outcome, Phase, WaiterId, inbound};
+use super::{ChannelId, Effect, Machine, Outcome, Phase, TimerId, WaiterId, inbound};
 use crate::{
     RealtimeError,
     protocol::{FramePayload, MAX_HEADER_FIELD_BYTES, Message},
@@ -10,9 +10,9 @@ use crate::{
 impl Machine {
     /// Sends a broadcast on `channel` as a binary frame. The waiter returns
     /// once the frame is queued, or, when the channel acknowledges
-    /// broadcasts, once the server replies. Only a subscribed channel on an
-    /// open socket
-    /// sends; otherwise the waiter fails, and nothing is kept to send later.
+    /// broadcasts, once the server replies, within the request timeout.
+    /// Only a subscribed channel on an open socket sends; otherwise the
+    /// waiter fails, and nothing is kept to send later.
     /// On a subscribed channel, an event or wire topic over 255 bytes fails
     /// the waiter as an invalid request, and nothing is sent.
     pub(super) fn broadcast(
@@ -53,8 +53,27 @@ impl Machine {
         else {
             return vec![send, Effect::Resume(waiter, Outcome::Success)];
         };
-        record.pending_pushes.insert(ref_, waiter);
-        vec![send]
+        record.pending_pushes.insert(ref_.clone(), waiter);
+        vec![
+            send,
+            Effect::Schedule(TimerId::PushTimeout { channel, ref_ }, self.options.timeout),
+        ]
+    }
+
+    /// Fails the push `ref_` of `channel` that had no reply in time.
+    pub(super) fn push_timed_out(&mut self, channel: ChannelId, ref_: &str) -> Vec<Effect> {
+        let Some(waiter) = self
+            .channels
+            .get_mut(&channel)
+            .and_then(|record| record.pending_pushes.remove(ref_))
+        else {
+            return Vec::new();
+        };
+        tracing::debug!("Push {ref_} on '{}' timed out", self.topic_of(channel));
+        vec![Effect::Resume(
+            waiter,
+            Outcome::Failure(RealtimeError::push_timeout()),
+        )]
     }
 
     /// Settles the push `ref_` of `channel` with the server's reply:
@@ -86,7 +105,13 @@ impl Machine {
         } else {
             Outcome::Success
         };
-        vec![Effect::Resume(waiter, outcome)]
+        vec![
+            Effect::Resume(waiter, outcome),
+            Effect::Cancel(TimerId::PushTimeout {
+                channel,
+                ref_: ref_.to_owned(),
+            }),
+        ]
     }
 
     /// The channel of the wire topic `topic` with a push `ref_` that waits

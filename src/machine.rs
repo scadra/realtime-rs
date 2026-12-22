@@ -114,6 +114,13 @@ pub(crate) enum TimerId {
     /// The access token is about to expire: the callback is asked for a new
     /// one.
     TokenRefresh,
+    /// The push `ref_` of `channel` had no reply in time.
+    PushTimeout {
+        /// The channel.
+        channel: ChannelId,
+        /// The ref of the push.
+        ref_: String,
+    },
 }
 
 /// How a wait ends.
@@ -346,8 +353,8 @@ impl Connection {
 pub(crate) struct Options {
     /// The time between heartbeats.
     pub(crate) heartbeat_interval: Duration,
-    /// How long a join waits for its reply, as supabase-swift's
-    /// `requestTimeout`.
+    /// How long a join, or a push that waits for its reply, waits, as
+    /// supabase-swift's `requestTimeout`.
     pub(crate) timeout: Duration,
     /// The client name and version that a join sends, as supabase-swift's
     /// `X-Client-Info`.
@@ -677,6 +684,9 @@ impl Machine {
             Event::TimerFired(TimerId::Rejoin { channel }) => self.rejoin_timer_fired(channel),
             Event::TimerFired(TimerId::LeaveTimeout { channel, ref_ }) => {
                 self.leave_timed_out(channel, &ref_)
+            }
+            Event::TimerFired(TimerId::PushTimeout { channel, ref_ }) => {
+                self.push_timed_out(channel, &ref_)
             }
             Event::MessageReceived(message) => self.receive(message),
             Event::BinaryBroadcastReceived(broadcast) => self.receive_binary_broadcast(broadcast),

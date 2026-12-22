@@ -279,3 +279,19 @@ fn logs_a_reply_to_a_push_without_a_status() {
         "{logs}"
     );
 }
+
+#[test]
+fn logs_a_push_with_no_reply_in_time() {
+    let mut harness = super::push::acknowledging();
+    harness.handle(super::push::broadcast(CHANNEL, WaiterId(3)));
+    let logs = logs_of(|| {
+        harness.handle(Event::TimerFired(TimerId::PushTimeout {
+            channel: CHANNEL,
+            ref_: "2".to_owned(),
+        }))
+    });
+    assert!(
+        logs.contains("DEBUG Push 2 on 'room:lobby' timed out"),
+        "{logs}"
+    );
+}

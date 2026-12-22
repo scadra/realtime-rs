@@ -36,7 +36,8 @@ pub enum ErrorKind {
     /// stopped a subscribe. supabase-swift throws `CancellationError` there.
     Cancelled,
     /// The server did not answer in time, such as a heartbeat with no reply
-    /// by the next one, or a join with no reply within the timeout.
+    /// by the next one, or a join or an acknowledged broadcast with no reply
+    /// within the timeout.
     Timeout,
     /// The client is not connected, or a disconnect stopped a channel that
     /// was subscribing.
@@ -272,6 +273,15 @@ impl RealtimeError {
             return JoinRecovery::Fail;
         }
         JoinRecovery::of(self.code.as_deref(), &self.message)
+    }
+
+    /// The error of a push sent with `ack` with no reply within the timeout,
+    /// as supabase-swift's `pushTimeout`.
+    pub(crate) fn push_timeout() -> Self {
+        RealtimeError::new(
+            ErrorKind::Timeout,
+            "the server did not reply to the push within the timeout",
+        )
     }
 
     /// The error of a join with no reply within the timeout.
@@ -583,6 +593,18 @@ mod tests {
                 JoinRecovery::BackOff,
                 JoinRecovery::Retry,
             ]
+        );
+    }
+
+    #[test]
+    fn reports_a_push_with_no_reply_in_time_as_a_timeout() {
+        let error = RealtimeError::push_timeout();
+        assert_eq!(
+            (error.kind(), error.to_string()),
+            (
+                ErrorKind::Timeout,
+                "the server did not reply to the push within the timeout".to_owned()
+            )
         );
     }
 

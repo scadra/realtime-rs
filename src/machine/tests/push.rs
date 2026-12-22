@@ -2,10 +2,10 @@
 
 use serde_json::{Map, Value, json};
 
-use super::{CHANNEL, Harness, TOPIC, WIRE_TOPIC, server_message};
+use super::{CHANNEL, Harness, JOIN_TIMEOUT, TOPIC, WIRE_TOPIC, server_message};
 use crate::{
     RealtimeChannelConfiguration, RealtimeError,
-    machine::{ChannelId, Effect, Event, Outcome, SocketId, WaiterId},
+    machine::{ChannelId, Effect, Event, Outcome, SocketId, TimerId, WaiterId},
     protocol::FramePayload,
 };
 // On wasm32 the tests run in Node under wasm-bindgen-test.
@@ -254,10 +254,53 @@ pub(super) fn push_reply(ref_: &str, payload: Value) -> Event {
     server_message(Some("1"), Some(ref_), "phx_reply", payload)
 }
 
+/// The timeout of the push `ref_` of the channel under test.
+fn push_timeout(ref_: &str) -> TimerId {
+    TimerId::PushTimeout {
+        channel: CHANNEL,
+        ref_: ref_.to_owned(),
+    }
+}
+
 #[test]
 fn sends_an_acknowledged_broadcast_and_waits_for_the_reply() {
     let mut harness = acknowledging();
-    assert_eq!(harness.handle(broadcast(CHANNEL, WaiterId(3))), [send("2")]);
+    assert_eq!(
+        harness.handle(broadcast(CHANNEL, WaiterId(3))),
+        [send("2"), Effect::Schedule(push_timeout("2"), JOIN_TIMEOUT)]
+    );
+}
+
+#[test]
+fn fails_an_acknowledged_broadcast_with_no_reply_in_time() {
+    let mut harness = acknowledging();
+    harness.handle(broadcast(CHANNEL, WaiterId(3)));
+    assert_eq!(
+        harness.handle(Event::TimerFired(push_timeout("2"))),
+        [Effect::Resume(
+            WaiterId(3),
+            Outcome::Failure(RealtimeError::push_timeout())
+        )]
+    );
+}
+
+#[test]
+fn ignores_a_reply_that_comes_after_the_timeout() {
+    let mut harness = acknowledging();
+    harness.handle(broadcast(CHANNEL, WaiterId(3)));
+    harness.handle(Event::TimerFired(push_timeout("2")));
+    assert_eq!(
+        harness.handle(push_reply("2", json!({"status": "ok", "response": {}}))),
+        []
+    );
+}
+
+#[test]
+fn ignores_the_timeout_of_a_broadcast_the_server_acknowledged() {
+    let mut harness = acknowledging();
+    harness.handle(broadcast(CHANNEL, WaiterId(3)));
+    harness.handle(push_reply("2", json!({"status": "ok", "response": {}})));
+    assert_eq!(harness.handle(Event::TimerFired(push_timeout("2"))), []);
 }
 
 #[test]
@@ -266,7 +309,10 @@ fn resumes_an_acknowledged_broadcast_once_the_server_replies_ok() {
     harness.handle(broadcast(CHANNEL, WaiterId(3)));
     assert_eq!(
         harness.handle(push_reply("2", json!({"status": "ok", "response": {}}))),
-        [Effect::Resume(WaiterId(3), Outcome::Success)]
+        [
+            Effect::Resume(WaiterId(3), Outcome::Success),
+            Effect::Cancel(push_timeout("2")),
+        ]
     );
 }
 
@@ -279,10 +325,13 @@ fn fails_an_acknowledged_broadcast_with_the_reason_of_an_error_reply() {
             "2",
             json!({"status": "error", "response": {"reason": "Unauthorized: denied"}})
         )),
-        [Effect::Resume(
-            WaiterId(3),
-            Outcome::Failure(RealtimeError::ack_error("Unauthorized: denied"))
-        )]
+        [
+            Effect::Resume(
+                WaiterId(3),
+                Outcome::Failure(RealtimeError::ack_error("Unauthorized: denied"))
+            ),
+            Effect::Cancel(push_timeout("2")),
+        ]
     );
 }
 
@@ -295,10 +344,13 @@ fn fails_an_acknowledged_broadcast_with_the_error_of_an_error_reply() {
             "2",
             json!({"status": "error", "response": {"error": "too big", "reason": "other"}})
         )),
-        [Effect::Resume(
-            WaiterId(3),
-            Outcome::Failure(RealtimeError::ack_error("too big"))
-        )]
+        [
+            Effect::Resume(
+                WaiterId(3),
+                Outcome::Failure(RealtimeError::ack_error("too big"))
+            ),
+            Effect::Cancel(push_timeout("2")),
+        ]
     );
 }
 
@@ -308,10 +360,13 @@ fn fails_an_acknowledged_broadcast_with_a_default_reason_when_the_reply_gives_no
     harness.handle(broadcast(CHANNEL, WaiterId(3)));
     assert_eq!(
         harness.handle(push_reply("2", json!({"status": "error", "response": {}}))),
-        [Effect::Resume(
-            WaiterId(3),
-            Outcome::Failure(RealtimeError::ack_error("the server rejected the push"))
-        )]
+        [
+            Effect::Resume(
+                WaiterId(3),
+                Outcome::Failure(RealtimeError::ack_error("the server rejected the push"))
+            ),
+            Effect::Cancel(push_timeout("2")),
+        ]
     );
 }
 
@@ -322,7 +377,10 @@ fn keeps_waiting_after_a_reply_without_a_status() {
     harness.handle(push_reply("2", json!({"response": {}})));
     assert_eq!(
         harness.handle(push_reply("2", json!({"status": "ok", "response": {}}))),
-        [Effect::Resume(WaiterId(3), Outcome::Success)]
+        [
+            Effect::Resume(WaiterId(3), Outcome::Success),
+            Effect::Cancel(push_timeout("2")),
+        ]
     );
 }
 
