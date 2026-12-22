@@ -34,6 +34,11 @@ jobs:
       - name: Run rustfmt
         run: cargo fmt --all -- --check
 
+      # The docs section of the style rule, which rustfmt and clippy do not
+      # check.
+      - name: Check the doc comments
+        run: scripts/check-docs.sh
+
       - name: Run clippy
         run: cargo clippy --all-targets --all-features -- -D warnings
 

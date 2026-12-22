@@ -42,6 +42,7 @@ truth. They should pass locally too:
 
 ```sh
 cargo fmt --all -- --check
+scripts/check-docs.sh
 cargo clippy --all-targets --all-features -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features
 cargo check --all-targets --no-default-features
@@ -52,7 +53,10 @@ CI also runs [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) and,
 on the minimum supported Rust version (`rust-version` in `Cargo.toml`), checks
 every target and runs the unit tests and doctests.
 
-Every public item needs a doc comment (`#![warn(missing_docs)]`). A change in
+Every public item needs a doc comment (`#![warn(missing_docs)]`).
+`scripts/check-docs.sh` keeps the comments in plain present tense: no "will",
+"should", "e.g.", "just", "simply", "Note that", contraction, em dash or
+bold, and no line over 100 characters that could wrap. A change in
 the core needs a scenario test that drives it event by event.
 
 ## Commit messages
