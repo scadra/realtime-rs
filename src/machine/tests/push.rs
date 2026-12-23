@@ -610,7 +610,7 @@ fn fails_the_acknowledged_broadcasts_of_a_subscribed_channel_on_a_disconnect() {
         Effect::Cancel(push_timeout("2")),
         super::channel_status(RealtimeChannelStatus::Subscribing { attempt: 1 }),
     ]);
-    assert_eq!(harness.handle(disconnect()), expected);
+    assert_eq!(harness.handle(super::disconnect()), expected);
 }
 
 #[test]
@@ -629,18 +629,10 @@ fn fails_the_acknowledged_broadcasts_of_a_leaving_channel_on_a_disconnect() {
         super::channel_status(RealtimeChannelStatus::Unsubscribed),
         Effect::Cancel(super::leave_timeout("3")),
     ]);
-    assert_eq!(harness.handle(disconnect()), expected);
+    assert_eq!(harness.handle(super::disconnect()), expected);
 }
 
-/// The disconnect of the caller, with the defaults.
-fn disconnect() -> Event {
-    Event::DisconnectRequested {
-        code: None,
-        reason: None,
-    }
-}
-
-/// The effects of the client on [`disconnect`], before those of its
+/// The effects of the client on [`super::disconnect`], before those of its
 /// channels.
 fn disconnected() -> Vec<Effect> {
     vec![

@@ -259,6 +259,14 @@ fn cancel_join_timeout(ref_: &str) -> Effect {
 /// The rejoin timer of the channel under test.
 const REJOIN: TimerId = TimerId::Rejoin { channel: CHANNEL };
 
+/// The disconnect of the caller, with the defaults.
+fn disconnect() -> Event {
+    Event::DisconnectRequested {
+        code: None,
+        reason: None,
+    }
+}
+
 /// The `unsubscribe` of `waiter` on the channel under test.
 fn unsubscribe(waiter: WaiterId) -> Event {
     Event::Unsubscribe {

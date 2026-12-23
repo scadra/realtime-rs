@@ -12,14 +12,6 @@ fn subscribing() -> Effect {
     channel_status(RealtimeChannelStatus::Subscribing { attempt: 1 })
 }
 
-/// The disconnect of the caller, with the defaults.
-fn disconnect() -> Event {
-    Event::DisconnectRequested {
-        code: None,
-        reason: None,
-    }
-}
-
 #[test]
 fn waits_for_the_next_socket_when_a_subscribed_channel_loses_it() {
     let mut harness = Harness::subscribed(SocketId(1));

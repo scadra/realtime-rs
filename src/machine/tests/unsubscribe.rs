@@ -27,14 +27,6 @@ fn close_of_the_leave() -> Event {
     server_message(Some("1"), Some("2"), "phx_close", json!({}))
 }
 
-/// The disconnect of the caller, with the defaults.
-fn disconnect() -> Event {
-    Event::DisconnectRequested {
-        code: None,
-        reason: None,
-    }
-}
-
 #[test]
 fn sends_a_leave_and_waits_for_the_server_on_a_subscribed_channel() {
     leaving();
