@@ -12,3 +12,4 @@ Cargo.lock
 # Local state of `supabase start` (tests/supabase)
 .branches
 .temp
+/mutants.out*

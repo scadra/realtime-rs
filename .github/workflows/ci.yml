@@ -76,6 +76,54 @@ jobs:
           BEFORE: ${{ github.event.before }}
         run: scripts/check-commits.sh "$(scripts/ci-range.sh)"
 
+  mutants:
+    name: Mutants
+    runs-on: ubuntu-latest
+    # A test that hangs on a mutant waits for the timeout of cargo-mutants;
+    # this bounds the whole run.
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The whole history, to read the commits of the push or the PR.
+          fetch-depth: 0
+          # The head of a pull request, not its merge into main: the diff
+          # below must match the tree that cargo-mutants mutates.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Set up toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Install cargo-mutants
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-mutants@27.1.0
+
+      # Each change the commits make to the code must fail a test. The diff
+      # starts where the commits leave main (three dots), so a pull request
+      # behind main brings no change of main. One mutant at a time: in
+      # parallel, a slow runner times tests out that pass. In place, so the
+      # build reuses the cache. After a force push to a merge, the combined
+      # diff holds no mutant.
+      - name: Mutate the changed code
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          range=$(scripts/ci-range.sh)
+          case "$range" in
+            *..*) range="${range%%..*}...${range#*..}" ;;
+          esac
+          git diff "$range" > "$RUNNER_TEMP/change.diff"
+          cargo mutants --in-diff "$RUNNER_TEMP/change.diff" --all-features --jobs 1 --in-place
+
   deny:
     name: cargo-deny
     runs-on: ubuntu-latest

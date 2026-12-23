@@ -59,6 +59,15 @@ Every public item needs a doc comment (`#![warn(missing_docs)]`).
 bold, and no line over 100 characters that could wrap. A change in
 the core needs a scenario test that drives it event by event.
 
+CI also runs [cargo-mutants](https://mutants.rs) on the code that a push or a
+pull request changes: each mutant must fail a test. To run it on what your
+branch changes since it left `main`:
+
+```sh
+git diff main... > ../change.diff
+cargo mutants --in-diff ../change.diff --all-features --jobs 1
+```
+
 ## Commit messages
 
 We use [Conventional Commits](https://www.conventionalcommits.org/). The
