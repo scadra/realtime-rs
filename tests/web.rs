@@ -260,3 +260,30 @@ async fn delivers_its_own_broadcast_to_a_client_that_asks_for_it() {
     assert_eq!(message.payload(), &BroadcastPayload::Json(json!({"x": 1})));
     within_wait(client.disconnect()).await;
 }
+
+#[test]
+#[ignore = "needs supabase start"]
+async fn returns_from_an_acknowledged_broadcast_that_reaches_another_client() {
+    let (sender, receiver) = (client(ANON_KEY), client(ANON_KEY));
+    let topic = "room:web-broadcast-ack";
+    let sending = sender.channel_with(
+        topic,
+        RealtimeChannelConfiguration::new().acknowledges_broadcasts(true),
+    );
+    let receiving = receiver.channel(topic);
+    let mut messages = receiving.broadcasts("*");
+    let (sent_join, received_join) = futures_util::future::join(
+        within_wait(sending.subscribe()),
+        within_wait(receiving.subscribe()),
+    )
+    .await;
+    sent_join.unwrap();
+    received_join.unwrap();
+    within_wait(sending.broadcast("cursor", &json!({"x": 1})))
+        .await
+        .unwrap();
+    let message = within_wait(messages.next()).await.unwrap();
+    assert_eq!(message.payload(), &BroadcastPayload::Json(json!({"x": 1})));
+    within_wait(sender.disconnect()).await;
+    within_wait(receiver.disconnect()).await;
+}

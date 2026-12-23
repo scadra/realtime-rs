@@ -277,8 +277,23 @@ async fn sender_and_receiver(
     RealtimeClient,
     supabase_realtime::Broadcasts,
 ) {
+    sender_and_receiver_with(topic, RealtimeChannelConfiguration::new()).await
+}
+
+/// [`sender_and_receiver`], with the sender's channel created with
+/// `configuration`.
+async fn sender_and_receiver_with(
+    topic: &str,
+    configuration: RealtimeChannelConfiguration,
+) -> (
+    RealtimeClient,
+    RealtimeChannel,
+    RealtimeClient,
+    supabase_realtime::Broadcasts,
+) {
     let (sender, receiver) = (client(ANON_KEY), client(ANON_KEY));
-    let (sending, receiving) = (sender.channel(topic), receiver.channel(topic));
+    let sending = sender.channel_with(topic, configuration);
+    let receiving = receiver.channel(topic);
     let messages = receiving.broadcasts("*");
     let (sent_join, received_join) = tokio::join!(
         timeout(WAIT, sending.subscribe()),
@@ -354,4 +369,22 @@ async fn does_not_deliver_its_own_broadcast_to_a_client_by_default() {
     let echo = timeout(Duration::from_millis(500), messages.next()).await;
     assert!(echo.is_err(), "{echo:?}");
     client.disconnect().await;
+}
+
+#[tokio::test]
+#[ignore = "needs supabase start"]
+async fn returns_from_an_acknowledged_broadcast_that_reaches_another_client() {
+    let (sender, sending, receiver, mut messages) = sender_and_receiver_with(
+        "room:broadcast-ack",
+        RealtimeChannelConfiguration::new().acknowledges_broadcasts(true),
+    )
+    .await;
+    timeout(WAIT, sending.broadcast("cursor", &json!({"x": 1})))
+        .await
+        .unwrap()
+        .unwrap();
+    let message = timeout(WAIT, messages.next()).await.unwrap().unwrap();
+    assert_eq!(message.payload(), &BroadcastPayload::Json(json!({"x": 1})));
+    sender.disconnect().await;
+    receiver.disconnect().await;
 }
