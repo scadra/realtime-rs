@@ -596,3 +596,61 @@ fn fails_the_acknowledged_broadcasts_of_a_leaving_channel_that_loses_its_socket(
     ]);
     assert_eq!(harness.handle(socket_closed()), expected);
 }
+
+#[test]
+fn fails_the_acknowledged_broadcasts_of_a_subscribed_channel_on_a_disconnect() {
+    let mut harness = acknowledging();
+    harness.handle(broadcast(CHANNEL, WaiterId(3)));
+    let mut expected = disconnected();
+    expected.extend([
+        Effect::Resume(
+            WaiterId(3),
+            Outcome::Failure(RealtimeError::not_connected()),
+        ),
+        Effect::Cancel(push_timeout("2")),
+        super::channel_status(RealtimeChannelStatus::Subscribing { attempt: 1 }),
+    ]);
+    assert_eq!(harness.handle(disconnect()), expected);
+}
+
+#[test]
+fn fails_the_acknowledged_broadcasts_of_a_leaving_channel_on_a_disconnect() {
+    let mut harness = acknowledging();
+    harness.handle(broadcast(CHANNEL, WaiterId(3)));
+    harness.handle(super::unsubscribe(WaiterId(4)));
+    let mut expected = disconnected();
+    expected.extend([
+        Effect::Resume(WaiterId(4), Outcome::Success),
+        Effect::Resume(
+            WaiterId(3),
+            Outcome::Failure(RealtimeError::not_connected()),
+        ),
+        Effect::Cancel(push_timeout("2")),
+        super::channel_status(RealtimeChannelStatus::Unsubscribed),
+        Effect::Cancel(super::leave_timeout("3")),
+    ]);
+    assert_eq!(harness.handle(disconnect()), expected);
+}
+
+/// The disconnect of the caller, with the defaults.
+fn disconnect() -> Event {
+    Event::DisconnectRequested {
+        code: None,
+        reason: None,
+    }
+}
+
+/// The effects of the client on [`disconnect`], before those of its
+/// channels.
+fn disconnected() -> Vec<Effect> {
+    vec![
+        Effect::PublishClientStatus(crate::RealtimeClientStatus::Disconnected(None)),
+        Effect::CancelAllTasks,
+        Effect::CloseSocket {
+            socket: SocketId(1),
+            code: None,
+            reason: "Client disconnect".to_owned(),
+        },
+        Effect::Cancel(TimerId::Heartbeat),
+    ]
+}

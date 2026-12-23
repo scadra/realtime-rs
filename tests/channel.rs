@@ -1106,3 +1106,16 @@ async fn fails_an_acknowledged_broadcast_of_a_channel_that_loses_its_socket() {
     let (sent, ()) = tokio::join!(channel.broadcast("cursor", &payload), lost);
     assert_eq!(sent.unwrap_err().kind(), ErrorKind::NotConnected);
 }
+
+#[tokio::test]
+async fn fails_an_acknowledged_broadcast_of_a_client_that_disconnects() {
+    let server = Server::start().await;
+    let (client, channel, mut socket) = subscribed_acknowledging(&server).await;
+    let disconnected = async {
+        read_binary(&mut socket).await;
+        client.disconnect().await;
+    };
+    let payload = json!({"x": 1});
+    let (sent, ()) = tokio::join!(channel.broadcast("cursor", &payload), disconnected);
+    assert_eq!(sent.unwrap_err().kind(), ErrorKind::NotConnected);
+}

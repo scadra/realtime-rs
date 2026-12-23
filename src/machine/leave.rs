@@ -468,12 +468,14 @@ impl Machine {
     /// Ends every join after `disconnect`. A subscribed channel, and a
     /// channel the client rejoins on its own, wait for the next socket, which
     /// joins them again, as supabase-js does. A subscribe in flight fails
-    /// instead of connecting again, a leave is over, and a removed channel
-    /// is dropped.
+    /// instead of connecting again, a leave is over, a removed channel is
+    /// dropped, and a push waiting for a reply fails with
+    /// [`ErrorKind::NotConnected`](crate::ErrorKind::NotConnected).
     pub(super) fn disconnect_channels(&mut self) -> Vec<Effect> {
         let channels: Vec<_> = self.channels.keys().copied().collect();
         let mut effects = Vec::new();
         let interrupted = Outcome::Failure(RealtimeError::disconnected_while_subscribing());
+        let not_connected = RealtimeError::not_connected();
         for channel in channels {
             let Some(record) = self.channels.get_mut(&channel) else {
                 continue;
@@ -484,13 +486,15 @@ impl Machine {
                 effects.extend(self.end_join(
                     channel,
                     interrupted.clone(),
-                    None,
+                    Some(&not_connected),
                     Phase::WaitingForSocket { attempt },
                 ));
                 continue;
             }
             match record.phase {
-                Phase::Unsubscribed | Phase::Failed(_) => {}
+                Phase::Unsubscribed | Phase::Failed(_) => {
+                    effects.extend(self.fail_pending_pushes(channel, &not_connected));
+                }
                 Phase::WaitingForSocket { .. }
                 | Phase::RefreshingToken { .. }
                 | Phase::Joining { .. }
@@ -507,7 +511,7 @@ impl Machine {
                     effects.extend(self.end_join(
                         channel,
                         interrupted.clone(),
-                        None,
+                        Some(&not_connected),
                         Phase::Unsubscribed,
                     ));
                     if is_removing {
