@@ -626,3 +626,14 @@ async fn does_not_warn_of_a_channel_asked_with_the_configuration_of_the_live_one
     let logs = logs.text();
     assert!(!logs.contains("WARN"), "{logs}");
 }
+
+#[tokio::test]
+async fn does_not_warn_of_a_channel_asked_again_with_its_own_configuration() {
+    let logs = Logs::capture();
+    let client = RealtimeClient::new("http://127.0.0.1:1/realtime/v1", "anon-key").unwrap();
+    let configuration = RealtimeChannelConfiguration::new().receives_own_broadcasts(true);
+    let _first = client.channel_with("room:lobby", configuration.clone());
+    let _second = client.channel_with("room:lobby", configuration);
+    let logs = logs.text();
+    assert!(!logs.contains("WARN"), "{logs}");
+}
