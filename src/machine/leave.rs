@@ -111,7 +111,7 @@ impl Machine {
                     leave_ref: leave_ref.clone(),
                 };
                 if is_joining {
-                    effects.extend(self.end_join(channel, subscribers, Some(&pushes), leaving));
+                    effects.extend(self.end_join(channel, subscribers, &pushes, leaving));
                 } else {
                     effects.extend(self.set_phase(channel, leaving));
                 }
@@ -136,12 +136,7 @@ impl Machine {
                 let mut effects = join_ref
                     .map(|join_ref| self.send_leave(channel, &join_ref))
                     .unwrap_or_default();
-                effects.extend(self.end_join(
-                    channel,
-                    subscribers,
-                    Some(&pushes),
-                    Phase::Unsubscribed,
-                ));
+                effects.extend(self.end_join(channel, subscribers, &pushes, Phase::Unsubscribed));
                 effects.extend(done);
                 effects
             }
@@ -215,7 +210,7 @@ impl Machine {
                         super::topic(&record.wire_topic)
                     );
                 }
-                self.leave_ended(channel, Some(&RealtimeError::not_subscribed()), false)
+                self.leave_ended(channel, &RealtimeError::not_subscribed(), false)
             }
             _ => Vec::new(),
         }
@@ -228,7 +223,7 @@ impl Machine {
     fn leave_ended(
         &mut self,
         channel: ChannelId,
-        pushes: Option<&RealtimeError>,
+        pushes: &RealtimeError,
         cancel_timer: bool,
     ) -> Vec<Effect> {
         let Some(record) = self.channels.get_mut(&channel) else {
@@ -248,9 +243,7 @@ impl Machine {
             .drain(..)
             .map(|waiter| Effect::Resume(waiter, Outcome::Success))
             .collect();
-        if let Some(error) = pushes {
-            effects.extend(self.fail_pending_pushes(channel, error));
-        }
+        effects.extend(self.fail_pending_pushes(channel, pushes));
         effects.extend(self.set_phase(channel, Phase::Unsubscribed));
         if cancel_timer {
             effects.push(Effect::Cancel(timer));
@@ -350,11 +343,9 @@ impl Machine {
             return Vec::new();
         };
         match record.phase {
-            Phase::Leaving { .. } => self.leave_ended(
-                channel,
-                Some(&RealtimeError::channel_closed_by_server()),
-                true,
-            ),
+            Phase::Leaving { .. } => {
+                self.leave_ended(channel, &RealtimeError::channel_closed_by_server(), true)
+            }
             Phase::WaitingForSocket { .. }
             | Phase::RefreshingToken { .. }
             | Phase::Joining { .. }
@@ -363,14 +354,14 @@ impl Machine {
                 self.end_join(
                     channel,
                     Outcome::Failure(error.clone()),
-                    Some(&error),
+                    &error,
                     Phase::Failed(error.clone()),
                 )
             }
             Phase::Subscribed { .. } | Phase::Failed(_) => self.end_join(
                 channel,
                 Outcome::Cancelled,
-                Some(&RealtimeError::channel_closed_by_server()),
+                &RealtimeError::channel_closed_by_server(),
                 Phase::Unsubscribed,
             ),
             Phase::Unsubscribed => Vec::new(),
@@ -427,7 +418,7 @@ impl Machine {
                 self.channels.get(&channel).map(|record| &record.phase),
                 Some(Phase::Leaving { .. })
             ) {
-                effects.extend(self.leave_ended(channel, Some(&not_connected), true));
+                effects.extend(self.leave_ended(channel, &not_connected, true));
                 continue;
             }
             effects.extend(self.fail_pending_pushes(channel, &not_connected));
@@ -486,7 +477,7 @@ impl Machine {
                 effects.extend(self.end_join(
                     channel,
                     interrupted.clone(),
-                    Some(&not_connected),
+                    &not_connected,
                     Phase::WaitingForSocket { attempt },
                 ));
                 continue;
@@ -511,7 +502,7 @@ impl Machine {
                     effects.extend(self.end_join(
                         channel,
                         interrupted.clone(),
-                        Some(&not_connected),
+                        &not_connected,
                         Phase::Unsubscribed,
                     ));
                     if is_removing {
@@ -541,7 +532,7 @@ impl Machine {
         &mut self,
         channel: ChannelId,
         outcome: Outcome,
-        pushes: Option<&RealtimeError>,
+        pushes: &RealtimeError,
         phase: Phase,
     ) -> Vec<Effect> {
         let Some(record) = self.channels.get_mut(&channel) else {
@@ -554,9 +545,7 @@ impl Machine {
             .drain(..)
             .map(|waiter| Effect::Resume(waiter, outcome.clone()))
             .collect();
-        if let Some(error) = pushes {
-            effects.extend(self.fail_pending_pushes(channel, error));
-        }
+        effects.extend(self.fail_pending_pushes(channel, pushes));
         effects.extend(self.set_phase(channel, phase));
         effects.extend(timer.map(Effect::Cancel));
         effects
