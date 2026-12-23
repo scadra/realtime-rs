@@ -42,7 +42,8 @@ pub enum ErrorKind {
     /// The client is not connected, or a disconnect stopped a channel that
     /// was subscribing.
     NotConnected,
-    /// The server closed the channel (`phx_close`) while it was subscribing.
+    /// The server closed the channel (`phx_close`) while it was subscribing,
+    /// or while a broadcast waited for its acknowledgement.
     ChannelClosedByServer,
     /// The server reported an error on the channel (`phx_error`).
     ChannelError,

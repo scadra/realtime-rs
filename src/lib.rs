@@ -7,9 +7,12 @@
 //! with heartbeats, reconnects, reports the connection status, subscribes,
 //! unsubscribes and removes channels, and keeps their access token fresh. A
 //! channel sends and receives broadcasts, as JSON or raw bytes, typed by event
-//! with [`BroadcastEvent`] or not. On wasm32 it opens its sockets through the
-//! WebSocket of its JavaScript host: a browser, a web worker, Deno, or Node 22
-//! and later. The roadmap to 0.1.0 lists the work in order.
+//! with [`BroadcastEvent`] or not, and, on request through its
+//! [`RealtimeChannelConfiguration`], receives its own broadcasts and waits for
+//! the server to acknowledge each broadcast it sends. On wasm32 it opens its
+//! sockets through the WebSocket of its JavaScript host: a browser, a web
+//! worker, Deno, or Node 22 and later. The roadmap to 0.1.0 lists the work in
+//! order.
 //!
 //! ## Design
 //!

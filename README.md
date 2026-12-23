@@ -8,8 +8,9 @@ changes over a WebSocket, on native targets and on `wasm32-unknown-unknown`.
 > native targets and in JavaScript hosts. A channel subscribes, rejoins,
 > unsubscribes and is removed, with an access token that the app sets or a
 > callback refreshes. It sends and receives broadcasts, as JSON or raw bytes,
-> typed by event or not; presence and Postgres changes come next. Do not use
-> it in production.
+> typed by event or not, and on request receives its own broadcasts and waits
+> for the server to acknowledge each broadcast it sends; presence and Postgres
+> changes come next. Do not use it in production.
 
 ## Example
 
@@ -24,7 +25,8 @@ async fn main() -> supabase_realtime::Result<()> {
     channel.subscribe().await?;
     channel.broadcast("cursor", &json!({ "x": 10 })).await?;
     // The server does not send a client its own broadcasts: these come from
-    // the other clients on the channel.
+    // the other clients on the channel, unless the channel is created with
+    // `RealtimeChannelConfiguration::receives_own_broadcasts`.
     while let Some(message) = cursors.next().await {
         println!("{:?}", message.payload());
     }
