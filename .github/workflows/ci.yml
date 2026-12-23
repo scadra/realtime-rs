@@ -107,9 +107,9 @@ jobs:
 
       # Each change the commits make to the code must fail a test. The diff
       # starts where the commits leave main (three dots), so a pull request
-      # behind main brings no change of main. One mutant at a time: in
-      # parallel, a slow runner times tests out that pass. In place, so the
-      # build reuses the cache. After a force push to a merge, the combined
+      # behind main brings no change of main. In place, so the build reuses
+      # the cache, and one mutant at a time: in parallel, a slow runner times
+      # tests out that pass. After a force push to a merge, the combined
       # diff holds no mutant.
       - name: Mutate the changed code
         env:
@@ -122,7 +122,7 @@ jobs:
             *..*) range="${range%%..*}...${range#*..}" ;;
           esac
           git diff "$range" > "$RUNNER_TEMP/change.diff"
-          cargo mutants --in-diff "$RUNNER_TEMP/change.diff" --all-features --jobs 1 --in-place
+          cargo mutants --in-diff "$RUNNER_TEMP/change.diff" --all-features --in-place
 
   deny:
     name: cargo-deny
