@@ -85,7 +85,12 @@ fn the_futures_are_send() {
     // On wasm32 the request runs on the `fetch` of the JavaScript host, whose
     // future is not `Send`.
     #[cfg(not(target_arch = "wasm32"))]
-    send_future(|channel: RealtimeChannel| async move {
-        channel.http_send("cursor", &serde_json::json!({})).await
-    });
+    {
+        send_future(|channel: RealtimeChannel| async move {
+            channel.http_send("cursor", &serde_json::json!({})).await
+        });
+        send_future(|channel: RealtimeChannel| async move {
+            channel.http_send_bytes("frame", [0]).await
+        });
+    }
 }

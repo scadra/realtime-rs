@@ -1263,3 +1263,27 @@ async fn fails_an_http_broadcast_of_a_released_client() {
         (ErrorKind::NotConnected, "the realtime client was released")
     );
 }
+
+#[tokio::test]
+async fn posts_the_raw_bytes_of_an_http_broadcast_as_an_octet_stream() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let (sent, request) = tokio::join!(
+        channel.http_send_bytes("frame", vec![0xDE, 0xAD]),
+        server.answer_http(202, "")
+    );
+    sent.unwrap();
+    assert_eq!(
+        (
+            request.path.as_str(),
+            request.header("content-type"),
+            request.body.as_slice()
+        ),
+        (
+            "/realtime/v1/api/broadcast/room%3Alobby/events/frame",
+            Some("application/octet-stream"),
+            &[0xDE, 0xAD][..]
+        )
+    );
+}

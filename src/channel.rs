@@ -312,6 +312,32 @@ impl RealtimeChannel {
     {
         let body = serde_json::to_vec(payload)
             .map_err(|error| RealtimeError::payload_not_json().with_source(error))?;
+        self.http_post(event.as_ref(), body, "application/json")
+            .await
+    }
+
+    /// Sends a broadcast of `event` with the raw bytes `data` over HTTP, as
+    /// supabase-swift's `httpSend(event:data:)`: the body is `data` as it is,
+    /// with the content type `application/octet-stream`. The headers are those
+    /// of [`RealtimeChannel::http_send`], and so are the errors, except that
+    /// bytes never fail to encode.
+    pub async fn http_send_bytes<E, D>(&self, event: E, data: D) -> Result<()>
+    where
+        E: AsRef<str>,
+        D: Into<Vec<u8>>,
+    {
+        self.http_post(event.as_ref(), data.into(), "application/octet-stream")
+            .await
+    }
+
+    /// Posts `body` as a broadcast of `event` on the REST endpoint of the
+    /// topic, with the content type `content_type`.
+    async fn http_post(
+        &self,
+        event: &str,
+        body: Vec<u8>,
+        content_type: &'static str,
+    ) -> Result<()> {
         let client = self
             .inner
             .client
@@ -319,7 +345,7 @@ impl RealtimeChannel {
             .ok_or_else(RealtimeError::client_released)?;
         client
             .http
-            .send(self.topic(), event.as_ref(), body, "application/json")
+            .send(self.topic(), event, body, content_type)
             .await
     }
 
