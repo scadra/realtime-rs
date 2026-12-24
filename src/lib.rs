@@ -44,6 +44,7 @@ mod client;
 mod endpoint;
 mod error;
 mod heartbeat;
+mod http;
 mod log_level;
 mod machine;
 mod protocol;

@@ -21,6 +21,10 @@ targets = ["x86_64-unknown-linux-gnu", "wasm32-unknown-unknown"]
 [dependencies]
 futures-core = "0.3"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+percent-encoding = "2"
+# The client of `RealtimeChannel::http_send`, as postgrest-rs. Native targets
+# add the TLS of the WebSocket below; wasm32 sends through `fetch`.
+reqwest = { version = "0.13", default-features = false }
 serde = "1"
 serde_json = "1"
 tokio = { version = "1", default-features = false, features = ["sync"] }
@@ -31,6 +35,11 @@ url = "2"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tokio = { version = "1", default-features = false, features = ["rt", "time"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+# The TLS of `http_send`: rustls with ring and the webpki roots, as the
+# WebSocket of tokio-tungstenite, so the crate builds one crypto provider.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
 
 # The transport over the WebSocket of the JavaScript host, its timers and
 # its clock, and the shell's tasks in its event loop.

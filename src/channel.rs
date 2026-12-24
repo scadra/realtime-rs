@@ -290,6 +290,39 @@ impl RealtimeChannel {
         }
     }
 
+    /// Sends a broadcast of `event` with `payload` over HTTP, as
+    /// supabase-swift's `httpSend`: a `POST` to the REST endpoint of the
+    /// topic, which needs no socket and no subscription.
+    ///
+    /// The request carries the client's `apikey` and `X-Client-Info`. It
+    /// returns once the server accepts the broadcast with a `202`.
+    ///
+    /// Fails with [`ErrorKind::InvalidRequest`](crate::ErrorKind::InvalidRequest)
+    /// when `payload` does not encode as JSON, and nothing is sent;
+    /// with [`ErrorKind::Server`](crate::ErrorKind::Server) and the server's
+    /// message when the server refuses it; with
+    /// [`ErrorKind::Transport`](crate::ErrorKind::Transport) when the request
+    /// does not reach the server; and with
+    /// [`ErrorKind::NotConnected`](crate::ErrorKind::NotConnected) once the
+    /// client is released.
+    pub async fn http_send<E, T>(&self, event: E, payload: &T) -> Result<()>
+    where
+        E: AsRef<str>,
+        T: Serialize + ?Sized,
+    {
+        let body = serde_json::to_vec(payload)
+            .map_err(|error| RealtimeError::payload_not_json().with_source(error))?;
+        let client = self
+            .inner
+            .client
+            .upgrade()
+            .ok_or_else(RealtimeError::client_released)?;
+        client
+            .http
+            .send(self.topic(), event.as_ref(), body, "application/json")
+            .await
+    }
+
     /// The broadcasts of the event of `T` on the channel from now, as
     /// [`RealtimeChannel::broadcasts`] of
     /// [`BroadcastEvent::EVENT`](crate::BroadcastEvent::EVENT). Each message

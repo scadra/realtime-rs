@@ -8,6 +8,7 @@ use std::time::Duration;
 use futures_util::StreamExt;
 use serde_json::Value;
 use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
     sync::oneshot,
     time::timeout,
@@ -32,6 +33,11 @@ pub struct Server {
 }
 
 impl Server {
+    /// Whether a client connects within `wait`.
+    pub async fn is_reached_within(&self, wait: Duration) -> bool {
+        timeout(wait, self.listener.accept()).await.is_ok()
+    }
+
     /// Binds a server on a free local port.
     pub async fn start() -> Self {
         Server {
@@ -43,6 +49,71 @@ impl Server {
     pub fn url(&self) -> String {
         let port = self.listener.local_addr().unwrap().port();
         format!("http://127.0.0.1:{port}/realtime/v1")
+    }
+
+    /// Answers the next HTTP request with `status` and `body`, and returns
+    /// the request.
+    pub async fn answer_http(&self, status: u16, body: &str) -> HttpRequest {
+        self.answer_http_with(status, &[], body).await
+    }
+
+    /// [`Server::answer_http`], with the response headers
+    /// `response_headers`.
+    pub async fn answer_http_with(
+        &self,
+        status: u16,
+        response_headers: &[(&str, &str)],
+        body: &str,
+    ) -> HttpRequest {
+        let mut stream = self.next_stream().await;
+        let mut read = Vec::new();
+        let head_end = loop {
+            let mut chunk = [0; 4096];
+            let n = stream.read(&mut chunk).await.unwrap();
+            assert!(n > 0, "the client closed the request early");
+            read.extend_from_slice(&chunk[..n]);
+            if let Some(end) = read.windows(4).position(|window| window == b"\r\n\r\n") {
+                break end;
+            }
+        };
+        let head = String::from_utf8(read[..head_end].to_vec()).unwrap();
+        let mut lines = head.split("\r\n");
+        let mut request_line = lines.next().unwrap().split(' ');
+        let method = request_line.next().unwrap().to_owned();
+        let path = request_line.next().unwrap().to_owned();
+        let headers: Vec<(String, String)> = lines
+            .map(|line| {
+                let (name, value) = line.split_once(':').unwrap();
+                (name.trim().to_ascii_lowercase(), value.trim().to_owned())
+            })
+            .collect();
+        let length: usize = headers
+            .iter()
+            .find(|(name, _)| name == "content-length")
+            .map_or(0, |(_, value)| value.parse().unwrap());
+        let mut body_read = read[head_end + 4..].to_vec();
+        while body_read.len() < length {
+            let mut chunk = [0; 4096];
+            let n = stream.read(&mut chunk).await.unwrap();
+            assert!(n > 0, "the client closed the body early");
+            body_read.extend_from_slice(&chunk[..n]);
+        }
+        let extra: String = response_headers
+            .iter()
+            .map(|(name, value)| format!("{name}: {value}\r\n"))
+            .collect();
+        let response = format!(
+            "HTTP/1.1 {status} Status\r\n{extra}content-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(response.as_bytes()).await.unwrap();
+        stream.shutdown().await.unwrap();
+        HttpRequest {
+            method,
+            path,
+            headers,
+            body: body_read,
+        }
     }
 
     /// Accepts the next upgrade and returns its socket and the request URI.
@@ -86,6 +157,26 @@ impl Server {
             .expect("a client connects")
             .unwrap();
         stream
+    }
+}
+
+/// An HTTP request that [`Server::answer_http`] read.
+pub struct HttpRequest {
+    pub method: String,
+    /// The path and the query.
+    pub path: String,
+    /// The headers, with lowercase names.
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl HttpRequest {
+    /// The value of the header whose lowercase name is `name`.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(header, _)| header == name)
+            .map(|(_, value)| value.as_str())
     }
 }
 

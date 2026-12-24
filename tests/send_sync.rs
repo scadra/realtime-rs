@@ -82,4 +82,10 @@ fn the_futures_are_send() {
     send_future(|client: RealtimeClient| async move { client.remove_all_channels().await });
     send_future(|client: RealtimeClient| async move { client.set_auth(None).await });
     send_future(|mut changes: ChannelStatusChanges| async move { changes.next().await });
+    // On wasm32 the request runs on the `fetch` of the JavaScript host, whose
+    // future is not `Send`.
+    #[cfg(not(target_arch = "wasm32"))]
+    send_future(|channel: RealtimeChannel| async move {
+        channel.http_send("cursor", &serde_json::json!({})).await
+    });
 }

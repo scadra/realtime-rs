@@ -20,6 +20,7 @@ use crate::{
     BroadcastMessage, ErrorKind, HeartbeatEvent, RealtimeChannel, RealtimeChannelConfiguration,
     RealtimeChannelStatus, RealtimeClientStatus, RealtimeError, RealtimeServerLogLevel, Result,
     WebSocketTransport, endpoint,
+    http::Http,
     machine::{AccessToken, ChannelId, Delivery, Options, Outcome, WaiterId},
     shell::{self, Input, Shell},
 };
@@ -73,6 +74,8 @@ pub(crate) struct Inner {
     last_waiter: AtomicU64,
     /// The channels created and not removed, which the shell also reads.
     pub(crate) channels: Arc<Mutex<Registry>>,
+    /// The client of the REST endpoints.
+    pub(crate) http: Http,
 }
 
 impl Inner {
@@ -700,6 +703,7 @@ impl RealtimeClientBuilder {
             None => default_transport()?,
         };
         has_runtime()?;
+        let http = Http::new(&self.url, self.api_key.clone(), CLIENT_INFO)?;
         let status = Arc::new(Mutex::new(RealtimeClientStatus::Disconnected(None)));
         let (inbox, inputs) = mpsc::unbounded_channel();
         let options = Options {
@@ -729,6 +733,7 @@ impl RealtimeClientBuilder {
                 status,
                 last_waiter: AtomicU64::new(0),
                 channels,
+                http,
             }),
         })
     }

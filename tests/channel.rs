@@ -1119,3 +1119,147 @@ async fn fails_an_acknowledged_broadcast_of_a_client_that_disconnects() {
     let (sent, ()) = tokio::join!(channel.broadcast("cursor", &payload), disconnected);
     assert_eq!(sent.unwrap_err().kind(), ErrorKind::NotConnected);
 }
+
+#[tokio::test]
+async fn posts_an_http_broadcast_to_the_rest_endpoint_of_the_topic() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let payload = json!({"x": 1});
+    let (sent, request) = tokio::join!(
+        channel.http_send("cursor", &payload),
+        server.answer_http(202, "")
+    );
+    sent.unwrap();
+    assert_eq!(
+        (request.method.as_str(), request.path.as_str()),
+        (
+            "POST",
+            "/realtime/v1/api/broadcast/room%3Alobby/events/cursor"
+        )
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&request.body).unwrap(),
+        payload
+    );
+}
+
+#[tokio::test]
+async fn sends_the_key_the_client_info_and_the_content_type_with_an_http_broadcast() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let payload = json!({"x": 1});
+    let (sent, request) = tokio::join!(
+        channel.http_send("cursor", &payload),
+        server.answer_http(202, "")
+    );
+    sent.unwrap();
+    assert_eq!(
+        (
+            request.header("apikey"),
+            request.header("x-client-info"),
+            request.header("content-type"),
+        ),
+        (
+            Some("anon-key"),
+            Some(concat!("realtime-rs/", env!("CARGO_PKG_VERSION"))),
+            Some("application/json"),
+        )
+    );
+}
+
+#[tokio::test]
+async fn fails_an_http_broadcast_the_server_refuses_with_its_message() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let payload = json!({"x": 1});
+    let (sent, _request) = tokio::join!(
+        channel.http_send("cursor", &payload),
+        server.answer_http(400, r#"{"error":"bad topic"}"#)
+    );
+    let error = sent.unwrap_err();
+    assert_eq!(
+        (error.kind(), error.message()),
+        (ErrorKind::Server, "bad topic")
+    );
+}
+
+#[tokio::test]
+async fn fails_an_http_broadcast_that_does_not_reach_the_server() {
+    let url = {
+        let server = Server::start().await;
+        server.url()
+    };
+    let client = RealtimeClient::new(url, "anon-key").unwrap();
+    let channel = client.channel("room:lobby");
+    let sent = timeout(WAIT, channel.http_send("cursor", &json!({"x": 1}))).await;
+    assert_eq!(sent.unwrap().unwrap_err().kind(), ErrorKind::Transport);
+}
+
+#[tokio::test]
+async fn fails_an_http_broadcast_whose_payload_does_not_encode_as_json() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    // JSON keys are strings: a map keyed by a list does not encode.
+    let payload = std::collections::BTreeMap::from([(vec![1], 1)]);
+    let error = channel.http_send("cursor", &payload).await.unwrap_err();
+    assert_eq!(
+        (error.kind(), error.message()),
+        (
+            ErrorKind::InvalidRequest,
+            "the payload cannot be encoded as JSON"
+        )
+    );
+}
+
+#[tokio::test]
+async fn posts_an_http_broadcast_whose_payload_is_not_a_json_object() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let payload = json!([1]);
+    let (sent, request) = tokio::join!(
+        channel.http_send("cursor", &payload),
+        server.answer_http(202, "")
+    );
+    sent.unwrap();
+    assert_eq!(request.body, b"[1]");
+}
+
+#[tokio::test]
+async fn does_not_follow_the_redirect_of_an_http_broadcast_to_another_origin() {
+    let (server, elsewhere) = (Server::start().await, Server::start().await);
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let location = format!("{}/steal", elsewhere.url());
+    let redirect = [("location", location.as_str())];
+    let payload = json!({"x": 1});
+    // A followed redirect waits for an answer that `elsewhere` never sends.
+    let (sent, _request) = tokio::join!(
+        timeout(WAIT, channel.http_send("cursor", &payload)),
+        server.answer_http_with(307, &redirect, "")
+    );
+    assert_eq!(sent.unwrap().unwrap_err().kind(), ErrorKind::Server);
+    assert!(
+        !elsewhere
+            .is_reached_within(Duration::from_millis(200))
+            .await
+    );
+}
+
+#[tokio::test]
+async fn fails_an_http_broadcast_of_a_released_client() {
+    let server = Server::start().await;
+    let channel = client(&server).channel("room:lobby");
+    let error = channel
+        .http_send("cursor", &json!({"x": 1}))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (error.kind(), error.message()),
+        (ErrorKind::NotConnected, "the realtime client was released")
+    );
+}

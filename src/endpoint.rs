@@ -1,5 +1,6 @@
 //! The WebSocket URL of a Realtime server.
 
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use url::Url;
 
 use crate::{ErrorKind, RealtimeError, RealtimeServerLogLevel, Result};
@@ -52,6 +53,52 @@ pub(crate) fn websocket_url(
             .append_pair("log_level", level.as_str());
     }
     Ok(parsed.into())
+}
+
+/// The bytes a topic or an event keeps in its path segment: the
+/// unreserved characters of RFC 3986, as supabase-swift's
+/// `sbURLPathComponentAllowed`. Every other byte is percent-encoded, so a
+/// `/` adds no path segment.
+const PATH_SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~');
+
+/// Parses the Realtime URL for its REST endpoints: `ws` becomes `http` and
+/// `wss` becomes `https`. [`websocket_url`] has checked it already.
+pub(crate) fn rest_url(url: &str) -> Result<Url> {
+    let invalid = || {
+        RealtimeError::new(
+            ErrorKind::InvalidConfiguration,
+            format!("RealtimeClient configured with a URL that does not parse: {url}"),
+        )
+    };
+    let mut parsed = Url::parse(url).map_err(|error| invalid().with_source(error))?;
+    let scheme = match parsed.scheme() {
+        "ws" => "http",
+        "wss" => "https",
+        other => other,
+    }
+    .to_owned();
+    parsed.set_scheme(&scheme).map_err(|()| invalid())?;
+    Ok(parsed)
+}
+
+/// The REST URL of a broadcast of `event` on `topic`, as supabase-swift's
+/// `broadcastURL`: `<url>/api/broadcast/<topic>/events/<event>`, with the
+/// query of `url` kept. (URL rules drop a topic or an event of `.` or `..`,
+/// even percent-encoded, as in postgrest-rs.)
+pub(crate) fn broadcast_url(url: &Url, topic: &str, event: &str) -> Url {
+    let mut broadcast = url.clone();
+    let path = format!(
+        "{}/api/broadcast/{}/events/{}",
+        url.path().trim_end_matches('/'),
+        utf8_percent_encode(topic, PATH_SEGMENT),
+        utf8_percent_encode(event, PATH_SEGMENT),
+    );
+    broadcast.set_path(&path);
+    broadcast
 }
 
 #[cfg(test)]
@@ -125,5 +172,52 @@ mod tests {
     fn rejects_a_url_without_a_host() {
         let error = websocket_url("realtime/v1", "key", None).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::InvalidConfiguration, "{error:?}");
+    }
+
+    #[test]
+    fn builds_the_broadcast_url_of_an_event() {
+        let url = rest_url("https://abc.supabase.co/realtime/v1").unwrap();
+        assert_eq!(
+            broadcast_url(&url, "room:lobby", "cursor").as_str(),
+            "https://abc.supabase.co/realtime/v1/api/broadcast/room%3Alobby/events/cursor"
+        );
+    }
+
+    #[test]
+    fn encodes_a_slash_of_the_topic_or_the_event_as_part_of_its_segment() {
+        let url = rest_url("http://127.0.0.1:54321/realtime/v1/").unwrap();
+        assert_eq!(
+            broadcast_url(&url, "a/b c", "x/y").as_str(),
+            "http://127.0.0.1:54321/realtime/v1/api/broadcast/a%2Fb%20c/events/x%2Fy"
+        );
+    }
+
+    #[test]
+    fn keeps_the_query_of_the_realtime_url_in_the_broadcast_url() {
+        let url = rest_url("https://abc.supabase.co/realtime/v1?region=eu").unwrap();
+        assert_eq!(
+            broadcast_url(&url, "room", "e").as_str(),
+            "https://abc.supabase.co/realtime/v1/api/broadcast/room/events/e?region=eu"
+        );
+    }
+
+    #[test]
+    fn sends_the_broadcasts_of_a_ws_url_over_http() {
+        assert_eq!(
+            rest_url("ws://127.0.0.1:54321/realtime/v1")
+                .unwrap()
+                .as_str(),
+            "http://127.0.0.1:54321/realtime/v1"
+        );
+    }
+
+    #[test]
+    fn sends_the_broadcasts_of_a_wss_url_over_https() {
+        assert_eq!(
+            rest_url("wss://abc.supabase.co/realtime/v1")
+                .unwrap()
+                .as_str(),
+            "https://abc.supabase.co/realtime/v1"
+        );
     }
 }
