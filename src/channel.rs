@@ -293,7 +293,8 @@ impl RealtimeChannel {
 
     /// Sends a broadcast of `event` with `payload` over HTTP, as
     /// supabase-swift's `httpSend`: a `POST` to the REST endpoint of the
-    /// topic, which needs no socket and no subscription.
+    /// topic, which needs no socket and no subscription. It needs a Realtime
+    /// server 2.97.0 or later, which has this endpoint.
     ///
     /// The request carries the client's `apikey` and `X-Client-Info`, and
     /// `Authorization: Bearer <token>` when there is a token. With an
@@ -301,7 +302,13 @@ impl RealtimeChannel {
     /// each call asks it for the token; otherwise the token is the one
     /// [`RealtimeClient::set_auth`](crate::RealtimeClient::set_auth) stored.
     /// Without a token the server reads only `apikey`. It returns once the
-    /// server accepts the broadcast with a `202`.
+    /// server accepts the broadcast with a `202`. The request is sent once,
+    /// never retried, since a replay can deliver the broadcast twice.
+    ///
+    /// On native targets a redirect to another origin is not followed, so no
+    /// other host receives the key or the payload. On wasm32 the request goes
+    /// through the `fetch` of the JavaScript host, which follows redirects
+    /// itself, and the returned future is not `Send`.
     ///
     /// Fails with [`ErrorKind::InvalidRequest`](crate::ErrorKind::InvalidRequest)
     /// when `payload` does not encode as JSON, and nothing is sent;
@@ -317,6 +324,20 @@ impl RealtimeChannel {
     /// the response take more than 10 seconds together; and with
     /// [`ErrorKind::NotConnected`](crate::ErrorKind::NotConnected) once the
     /// client is released.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # async fn run() -> supabase_realtime::Result<()> {
+    /// use serde_json::json;
+    /// use supabase_realtime::RealtimeClient;
+    ///
+    /// let client = RealtimeClient::new("https://abc.supabase.co/realtime/v1", "anon-key")?;
+    /// let channel = client.channel("room:lobby");
+    /// channel.http_send("cursor", &json!({ "x": 10 })).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
     pub async fn http_send<E, T>(&self, event: E, payload: &T) -> Result<()>
     where
         E: AsRef<str>,
@@ -330,9 +351,10 @@ impl RealtimeChannel {
 
     /// Sends a broadcast of `event` with the raw bytes `data` over HTTP, as
     /// supabase-swift's `httpSend(event:data:)`: the body is `data` as it is,
-    /// with the content type `application/octet-stream`. The headers are those
-    /// of [`RealtimeChannel::http_send`], and so are the errors, except that
-    /// bytes never fail to encode.
+    /// with the content type `application/octet-stream`. The server version,
+    /// the headers, the single send, the platform facts and the errors are
+    /// those of [`RealtimeChannel::http_send`], except that bytes never fail
+    /// to encode.
     pub async fn http_send_bytes<E, D>(&self, event: E, data: D) -> Result<()>
     where
         E: AsRef<str>,
