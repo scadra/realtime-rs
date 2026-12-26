@@ -1,0 +1,4 @@
+# A mutant that stops the shell fails most shell tests at their 5 second
+# bound, so the whole suite outlasts the timeout that cargo-mutants sets from
+# the unmutated run.
+minimum_test_timeout = 120
