@@ -177,7 +177,7 @@ struct Writer {
 }
 
 /// The shell's state. Only its task touches it, so it needs no lock, except
-/// for the status that client handles read.
+/// for the state in [`Shared`].
 pub(crate) struct Shell {
     machine: Machine,
     /// The time the machine's events are measured from.
@@ -224,18 +224,37 @@ pub(crate) struct Shell {
     token_fetch_waiters: Vec<oneshot::Sender<()>>,
 }
 
+/// The state the shell shares with the client and its channel handles.
+#[derive(Clone)]
+pub(crate) struct Shared {
+    /// The last status published, for `RealtimeClient::status`.
+    pub(crate) status: Arc<Mutex<RealtimeClientStatus>>,
+    /// The channels created and not removed.
+    pub(crate) channels: Arc<Mutex<Registry>>,
+}
+
+impl Shared {
+    /// The state of a client that has not connected and has no channel.
+    pub(crate) fn new() -> Self {
+        Shared {
+            status: Arc::new(Mutex::new(RealtimeClientStatus::Disconnected(None))),
+            channels: Arc::default(),
+        }
+    }
+}
+
 impl Shell {
     /// A shell that opens `url` through `transport`, runs the machine with
-    /// `options`, and publishes its status to `status`.
+    /// `options`, and publishes to `shared`.
     pub(crate) fn new(
         inbox: mpsc::UnboundedSender<Input>,
         transport: Arc<dyn WebSocketTransport>,
         url: String,
         access_token: Option<AccessTokenCallback>,
         options: Options,
-        status: Arc<Mutex<RealtimeClientStatus>>,
-        channels: Arc<Mutex<Registry>>,
+        shared: Shared,
     ) -> Self {
+        let Shared { status, channels } = shared;
         let request_timeout = options.timeout;
         Shell {
             machine: Machine::new(options),
@@ -1016,8 +1035,7 @@ mod tests {
                 access_token_refresh_leeway: Duration::from_secs(60),
                 api_key: AccessToken::new("api-key"),
             },
-            Arc::new(Mutex::new(RealtimeClientStatus::Disconnected(None))),
-            Arc::default(),
+            Shared::new(),
         )
     }
 

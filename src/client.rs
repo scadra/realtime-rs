@@ -22,7 +22,7 @@ use crate::{
     WebSocketTransport, endpoint,
     http::Http,
     machine::{AccessToken, ChannelId, Delivery, Options, Outcome, WaiterId},
-    shell::{self, Input, Shell},
+    shell::{self, Input, Shared, Shell},
 };
 
 /// How long a join, a leave or a push that waits for its reply waits, as
@@ -704,7 +704,7 @@ impl RealtimeClientBuilder {
         };
         has_runtime()?;
         let http = Http::new(&self.url, self.api_key.clone(), CLIENT_INFO)?;
-        let status = Arc::new(Mutex::new(RealtimeClientStatus::Disconnected(None)));
+        let shared = Shared::new();
         let (inbox, inputs) = mpsc::unbounded_channel();
         let options = Options {
             heartbeat_interval: self.heartbeat_interval,
@@ -716,23 +716,21 @@ impl RealtimeClientBuilder {
             access_token_refresh_leeway: ACCESS_TOKEN_REFRESH_LEEWAY,
             api_key: AccessToken::new(self.api_key),
         };
-        let channels = Arc::new(Mutex::new(Registry::default()));
         let shell = Shell::new(
             inbox.clone(),
             transport,
             url,
             self.access_token,
             options,
-            Arc::clone(&status),
-            Arc::clone(&channels),
+            shared.clone(),
         );
         shell::spawn(shell.run(inputs));
         Ok(RealtimeClient {
             inner: Arc::new(Inner {
                 inbox,
-                status,
+                status: shared.status,
                 last_waiter: AtomicU64::new(0),
-                channels,
+                channels: shared.channels,
                 http,
             }),
         })
