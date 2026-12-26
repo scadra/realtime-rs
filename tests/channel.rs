@@ -1391,3 +1391,16 @@ async fn fails_an_http_broadcast_whose_callback_does_not_answer_after_ten_second
         )
     );
 }
+
+#[tokio::test]
+async fn fails_an_http_broadcast_on_a_removed_channel_without_sending_it() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    timeout(WAIT, client.remove_channel(&channel))
+        .await
+        .unwrap();
+    let sent = timeout(WAIT, channel.http_send("cursor", &json!({"x": 1}))).await;
+    assert_eq!(sent.unwrap().unwrap_err().kind(), ErrorKind::ChannelRemoved);
+    assert!(!server.is_reached_within(Duration::from_millis(200)).await);
+}

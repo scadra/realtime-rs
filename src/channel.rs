@@ -311,6 +311,8 @@ impl RealtimeChannel {
     /// does not reach the server; with
     /// [`ErrorKind::AccessToken`](crate::ErrorKind::AccessToken) when the
     /// access token callback fails, and nothing is sent; with
+    /// [`ErrorKind::ChannelRemoved`](crate::ErrorKind::ChannelRemoved) on a
+    /// removed channel, and nothing is sent; with
     /// [`ErrorKind::Timeout`](crate::ErrorKind::Timeout) when the token and
     /// the response take more than 10 seconds together; and with
     /// [`ErrorKind::NotConnected`](crate::ErrorKind::NotConnected) once the
@@ -353,6 +355,9 @@ impl RealtimeChannel {
             .client
             .upgrade()
             .ok_or_else(RealtimeError::client_released)?;
+        if !client.registry().contains(self) {
+            return Err(RealtimeError::channel_removed());
+        }
         // The token fetch is inside the timeout, so a callback that hangs
         // fails the call as a timeout.
         let request = async {
