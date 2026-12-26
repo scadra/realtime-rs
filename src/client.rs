@@ -78,6 +78,9 @@ pub(crate) struct Inner {
     pub(crate) http: Http,
     /// The last token the shell published, which an HTTP broadcast sends.
     access_token: Arc<Mutex<Option<AccessToken>>>,
+    /// The access token callback, which an HTTP broadcast asks for its
+    /// token.
+    access_token_callback: Option<AccessTokenCallback>,
 }
 
 impl Inner {
@@ -86,14 +89,24 @@ impl Inner {
         WaiterId(self.last_waiter.fetch_add(1, Ordering::Relaxed) + 1)
     }
 
-    /// The token an HTTP broadcast sends, as supabase-swift's
-    /// `httpSendAccessToken` without a callback: the one stored by
-    /// [`RealtimeClient::set_auth`], or `None` to send only the API key.
-    pub(crate) fn http_access_token(&self) -> Option<AccessToken> {
-        self.access_token
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+    /// The token an HTTP broadcast sends, or `None` to send only the API
+    /// key, as supabase-swift's `httpSendAccessToken`. With a callback, each
+    /// broadcast asks it, with no refresh interval, so its failure reaches the
+    /// caller as [`ErrorKind::AccessToken`] and its `None` means no signed-in
+    /// user. Without one, the token is the one stored by
+    /// [`RealtimeClient::set_auth`].
+    pub(crate) async fn http_access_token(&self) -> Result<Option<AccessToken>> {
+        let Some(callback) = &self.access_token_callback else {
+            return Ok(self
+                .access_token
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone());
+        };
+        match callback().await {
+            Ok(token) => Ok(token.map(AccessToken::new)),
+            Err(error) => Err(RealtimeError::access_token_failed(error)),
+        }
     }
 
     /// The registry of channels, locked.
@@ -626,6 +639,11 @@ impl RealtimeClientBuilder {
     /// newer token is dropped. On wasm32, the callback and its future need
     /// not be `Send` or `Sync`.
     ///
+    /// [`RealtimeChannel::http_send`](crate::RealtimeChannel::http_send)
+    /// calls it for every request, with no refresh interval. An error fails
+    /// the call with [`ErrorKind::AccessToken`], and `Ok(None)` sends only the
+    /// API key.
+    ///
     /// # Example
     ///
     /// ```
@@ -728,6 +746,7 @@ impl RealtimeClientBuilder {
             access_token_refresh_leeway: ACCESS_TOKEN_REFRESH_LEEWAY,
             api_key: AccessToken::new(self.api_key),
         };
+        let access_token_callback = self.access_token.clone();
         let shell = Shell::new(
             inbox.clone(),
             transport,
@@ -745,6 +764,7 @@ impl RealtimeClientBuilder {
                 channels: shared.channels,
                 http,
                 access_token: shared.access_token,
+                access_token_callback,
             }),
         })
     }

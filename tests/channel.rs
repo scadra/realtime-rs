@@ -1315,3 +1315,54 @@ async fn posts_the_raw_bytes_of_an_http_broadcast_as_an_octet_stream() {
         )
     );
 }
+
+#[tokio::test]
+async fn sends_the_token_of_the_callback_as_the_bearer_of_an_http_broadcast() {
+    let server = Server::start().await;
+    let client = client_with_callback(&server, Ok(Some("fresh-jwt")));
+    let channel = client.channel("room:lobby");
+    let payload = json!({"x": 1});
+    let (sent, request) = tokio::join!(
+        channel.http_send("cursor", &payload),
+        server.answer_http(202, "")
+    );
+    sent.unwrap();
+    assert_eq!(request.header("authorization"), Some("Bearer fresh-jwt"));
+}
+
+#[tokio::test]
+async fn sends_no_bearer_with_an_http_broadcast_when_the_callback_returns_no_token() {
+    let server = Server::start().await;
+    let client = client_with_callback(&server, Ok(None));
+    client.set_auth(Some("stale-jwt".to_owned())).await;
+    let channel = client.channel("room:lobby");
+    let payload = json!({"x": 1});
+    let (sent, request) = tokio::join!(
+        channel.http_send("cursor", &payload),
+        server.answer_http(202, "")
+    );
+    sent.unwrap();
+    assert_eq!(request.header("authorization"), None);
+}
+
+#[tokio::test]
+async fn fails_an_http_broadcast_whose_callback_fails_without_sending_it() {
+    let server = Server::start().await;
+    let client = client_with_callback(&server, Err("signed out"));
+    let channel = client.channel("room:lobby");
+    let sent = timeout(WAIT, channel.http_send("cursor", &json!({"x": 1}))).await;
+    let error = sent.unwrap().unwrap_err();
+    assert_eq!(
+        (
+            error.kind(),
+            error.message(),
+            std::error::Error::source(&error).map(ToString::to_string),
+        ),
+        (
+            ErrorKind::AccessToken,
+            "the access token provider failed, so the request was not sent",
+            Some("signed out".to_owned()),
+        )
+    );
+    assert!(!server.is_reached_within(Duration::from_millis(200)).await);
+}

@@ -42,6 +42,10 @@ pub enum ErrorKind {
     /// The client is not connected, or a disconnect stopped a channel that
     /// was subscribing.
     NotConnected,
+    /// The access token callback failed when an HTTP broadcast asked it for
+    /// a token, so nothing was sent. [`std::error::Error::source`] is the
+    /// callback's error.
+    AccessToken,
     /// The server closed the channel (`phx_close`) while it was subscribing,
     /// or while a broadcast waited for its acknowledgement.
     ChannelClosedByServer,
@@ -200,6 +204,17 @@ impl RealtimeError {
     pub fn with_source(mut self, source: impl error::Error + Send + Sync + 'static) -> Self {
         self.source = Some(Arc::new(source));
         self
+    }
+
+    /// The error of an HTTP broadcast whose access token callback failed
+    /// with `error`, as supabase-swift's `AccessTokenFailure.message`.
+    pub(crate) fn access_token_failed(error: Box<dyn error::Error + Send + Sync>) -> Self {
+        let mut failed = RealtimeError::new(
+            ErrorKind::AccessToken,
+            "the access token provider failed, so the request was not sent",
+        );
+        failed.source = Some(Arc::from(error));
+        failed
     }
 
     /// The error of a socket that the server closed.
@@ -662,6 +677,7 @@ mod tests {
             ErrorKind::Server,
             ErrorKind::RateLimited,
             ErrorKind::Timeout,
+            ErrorKind::AccessToken,
             ErrorKind::Unauthorized,
             ErrorKind::InvalidRequest,
             ErrorKind::InvalidConfiguration,
@@ -672,7 +688,7 @@ mod tests {
         .collect();
         assert_eq!(
             retried,
-            [true, true, true, true, false, false, false, false]
+            [true, true, true, true, true, false, false, false, false]
         );
     }
 

@@ -295,18 +295,21 @@ impl RealtimeChannel {
     /// topic, which needs no socket and no subscription.
     ///
     /// The request carries the client's `apikey` and `X-Client-Info`, and
-    /// `Authorization: Bearer <token>` with the stored token, the one
-    /// [`RealtimeClient::set_auth`](crate::RealtimeClient::set_auth) set or
-    /// the access token callback last returned; without one the server reads
-    /// only `apikey`. It returns once the server
-    /// accepts the broadcast with a `202`.
+    /// `Authorization: Bearer <token>` when there is a token. With an
+    /// [access token callback](crate::RealtimeClientBuilder::access_token),
+    /// each call asks it for the token; otherwise the token is the one
+    /// [`RealtimeClient::set_auth`](crate::RealtimeClient::set_auth) stored.
+    /// Without a token the server reads only `apikey`. It returns once the
+    /// server accepts the broadcast with a `202`.
     ///
     /// Fails with [`ErrorKind::InvalidRequest`](crate::ErrorKind::InvalidRequest)
     /// when `payload` does not encode as JSON, and nothing is sent;
     /// with [`ErrorKind::Server`](crate::ErrorKind::Server) and the server's
     /// message when the server refuses it; with
     /// [`ErrorKind::Transport`](crate::ErrorKind::Transport) when the request
-    /// does not reach the server; and with
+    /// does not reach the server; with
+    /// [`ErrorKind::AccessToken`](crate::ErrorKind::AccessToken) when the
+    /// access token callback fails, and nothing is sent; and with
     /// [`ErrorKind::NotConnected`](crate::ErrorKind::NotConnected) once the
     /// client is released.
     pub async fn http_send<E, T>(&self, event: E, payload: &T) -> Result<()>
@@ -347,7 +350,7 @@ impl RealtimeChannel {
             .client
             .upgrade()
             .ok_or_else(RealtimeError::client_released)?;
-        let token = client.http_access_token();
+        let token = client.http_access_token().await?;
         client
             .http
             .send(self.topic(), event, body, content_type, token.as_ref())
