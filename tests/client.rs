@@ -146,7 +146,7 @@ async fn fails_a_connect_to_a_port_nobody_listens_on() {
     let url = server.url();
     drop(server);
     let client = RealtimeClient::new(url, "anon-key").unwrap();
-    let error = client.connect().await.unwrap_err();
+    let error = timeout(WAIT, client.connect()).await.unwrap().unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Transport, "{error:?}");
 }
 
@@ -288,7 +288,7 @@ async fn gives_up_on_a_close_after_ten_seconds() {
         .transport(HangingTransport)
         .build()
         .unwrap();
-    client.connect().await.unwrap();
+    timeout(WAIT, client.connect()).await.unwrap().unwrap();
     let start = tokio::time::Instant::now();
     timeout(Duration::from_secs(60), client.disconnect())
         .await
@@ -552,7 +552,7 @@ async fn logs_a_failed_connection_without_the_message_of_its_error() {
         .transport(QuotingTransport)
         .build()
         .unwrap();
-    let _ = client.connect().await;
+    let _ = timeout(WAIT, client.connect()).await.unwrap();
     let logs = logs.text();
     assert!(
         logs.contains("ERROR Connection failed: InvalidRequest") && !logs.contains("secret-key"),

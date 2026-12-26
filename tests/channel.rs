@@ -282,7 +282,7 @@ async fn lists_the_channels_it_created_and_did_not_remove() {
     let server = Server::start().await;
     let client = client(&server);
     let (lobby, other) = (client.channel("room:lobby"), client.channel("room:other"));
-    client.remove_channel(&lobby).await;
+    timeout(WAIT, client.remove_channel(&lobby)).await.unwrap();
     let topics: Vec<_> = client
         .channels()
         .iter()
@@ -323,7 +323,9 @@ async fn ends_the_status_stream_of_a_removed_channel() {
     let channel = client.channel("room:lobby");
     let mut changes = channel.status_changes();
     changes.next().await;
-    client.remove_channel(&channel).await;
+    timeout(WAIT, client.remove_channel(&channel))
+        .await
+        .unwrap();
     assert_eq!(timeout(WAIT, changes.next()).await.unwrap(), None);
 }
 
@@ -332,8 +334,13 @@ async fn fails_a_subscribe_on_a_removed_channel() {
     let server = Server::start().await;
     let client = client(&server);
     let channel = client.channel("room:lobby");
-    client.remove_channel(&channel).await;
-    let error = channel.subscribe().await.unwrap_err();
+    timeout(WAIT, client.remove_channel(&channel))
+        .await
+        .unwrap();
+    let error = timeout(WAIT, channel.subscribe())
+        .await
+        .unwrap()
+        .unwrap_err();
     assert_eq!(
         (error.kind(), error.message()),
         (
@@ -348,7 +355,9 @@ async fn creates_a_new_channel_for_the_topic_of_a_removed_one() {
     let server = Server::start().await;
     let client = client(&server);
     let removed = client.channel("room:lobby");
-    client.remove_channel(&removed).await;
+    timeout(WAIT, client.remove_channel(&removed))
+        .await
+        .unwrap();
     let channel = client.channel("room:lobby");
     let (subscribed, _socket) = tokio::join!(channel.subscribe(), accept_and_confirm(&server));
     subscribed.unwrap();
@@ -670,7 +679,9 @@ async fn ends_the_broadcasts_of_a_removed_channel() {
     let client = client(&server);
     let channel = client.channel("room:lobby");
     let mut cursors = channel.broadcasts("cursor");
-    client.remove_channel(&channel).await;
+    timeout(WAIT, client.remove_channel(&channel))
+        .await
+        .unwrap();
     assert_eq!(timeout(WAIT, cursors.next()).await.unwrap(), None);
 }
 
@@ -679,7 +690,9 @@ async fn ends_at_once_the_broadcasts_asked_of_a_removed_channel() {
     let server = Server::start().await;
     let client = client(&server);
     let channel = client.channel("room:lobby");
-    client.remove_channel(&channel).await;
+    timeout(WAIT, client.remove_channel(&channel))
+        .await
+        .unwrap();
     assert_eq!(
         timeout(WAIT, channel.broadcasts("cursor").next())
             .await
@@ -780,11 +793,9 @@ async fn sends_a_broadcast_as_a_binary_frame() {
 async fn fails_a_broadcast_on_a_channel_that_is_not_subscribed() {
     let server = Server::start().await;
     let client = client(&server);
-    let error = client
-        .channel("room:lobby")
-        .broadcast("cursor", &json!({}))
-        .await
-        .unwrap_err();
+    let channel = client.channel("room:lobby");
+    let sent = timeout(WAIT, channel.broadcast("cursor", &json!({}))).await;
+    let error = sent.unwrap().unwrap_err();
     assert_eq!(
         (error.kind(), error.is_retryable()),
         (ErrorKind::NotSubscribed, false)
@@ -814,9 +825,11 @@ async fn fails_a_broadcast_on_a_removed_channel() {
     let server = Server::start().await;
     let client = client(&server);
     let channel = client.channel("room:lobby");
-    client.remove_channel(&channel).await;
-    let error = channel.broadcast("cursor", &json!({})).await.unwrap_err();
-    assert_eq!(error.kind(), ErrorKind::ChannelRemoved);
+    timeout(WAIT, client.remove_channel(&channel))
+        .await
+        .unwrap();
+    let sent = timeout(WAIT, channel.broadcast("cursor", &json!({}))).await;
+    assert_eq!(sent.unwrap().unwrap_err().kind(), ErrorKind::ChannelRemoved);
 }
 
 #[tokio::test]
@@ -891,11 +904,9 @@ async fn sends_a_broadcast_of_raw_bytes_as_a_binary_frame() {
 async fn fails_a_broadcast_of_raw_bytes_on_a_channel_that_is_not_subscribed() {
     let server = Server::start().await;
     let client = client(&server);
-    let error = client
-        .channel("room:lobby")
-        .broadcast_bytes("frame", vec![1])
-        .await
-        .unwrap_err();
+    let channel = client.channel("room:lobby");
+    let sent = timeout(WAIT, channel.broadcast_bytes("frame", vec![1])).await;
+    let error = sent.unwrap().unwrap_err();
     assert_eq!(error.kind(), ErrorKind::NotSubscribed);
 }
 
