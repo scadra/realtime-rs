@@ -2,7 +2,7 @@
 //! results, the refresh before `exp`, and the rejoin after an expired token.
 
 use super::{
-    token::{push_token, set_auth},
+    token::{publish_token, push_token, set_auth},
     *,
 };
 
@@ -116,7 +116,11 @@ fn joins_with_the_token_the_callback_returned() {
     harness.handle(subscribe(WaiterId(2)));
     assert_eq!(
         harness.handle(fetched("t1", 1)),
-        [join_with("1", Some("t1")), schedule_join_timeout("1")]
+        [
+            publish_token("t1"),
+            join_with("1", Some("t1")),
+            schedule_join_timeout("1")
+        ]
     );
 }
 
@@ -155,7 +159,7 @@ fn ignores_the_result_of_a_fetch_not_in_flight() {
 fn drops_a_fetched_token_when_the_app_set_a_newer_one() {
     let mut harness = Harness::connected_with_callback();
     harness.handle(subscribe(WaiterId(2)));
-    assert_eq!(harness.handle(set_auth("t2")), []);
+    assert_eq!(harness.handle(set_auth("t2")), [publish_token("t2")]);
     assert_eq!(
         harness.handle(fetched("t1", 1)),
         [join_with("1", Some("t2")), schedule_join_timeout("1")]
@@ -189,7 +193,7 @@ fn sends_a_token_the_callback_changed_to_a_subscribed_channel() {
     harness.handle(Event::SetAuth(None));
     assert_eq!(
         harness.handle(fetched("t2", 2)),
-        [push_token("1", "2", "t2")]
+        [publish_token("t2"), push_token("1", "2", "t2")]
     );
 }
 
@@ -203,7 +207,10 @@ fn sends_the_api_key_to_a_subscribed_channel_when_the_callback_clears_the_token(
             token: None,
             generation: 2,
         }),
-        [push_token("1", "2", API_KEY)]
+        [
+            Effect::PublishAccessToken(None),
+            push_token("1", "2", API_KEY)
+        ]
     );
 }
 
@@ -213,10 +220,13 @@ fn schedules_the_refresh_the_leeway_before_exp() {
     let token = jwt(START_DATE.as_secs() + 3600);
     assert_eq!(
         harness.handle(set_auth(&token)),
-        [Effect::Schedule(
-            TimerId::TokenRefresh,
-            Duration::from_secs(3600) - TOKEN_REFRESH_LEEWAY,
-        )]
+        [
+            publish_token(&token),
+            Effect::Schedule(
+                TimerId::TokenRefresh,
+                Duration::from_secs(3600) - TOKEN_REFRESH_LEEWAY,
+            )
+        ]
     );
 }
 
@@ -226,10 +236,10 @@ fn schedules_the_refresh_no_sooner_than_the_interval() {
     let token = jwt(START_DATE.as_secs() + 30);
     assert_eq!(
         harness.handle(set_auth(&token)),
-        [Effect::Schedule(
-            TimerId::TokenRefresh,
-            TOKEN_REFRESH_INTERVAL
-        )]
+        [
+            publish_token(&token),
+            Effect::Schedule(TimerId::TokenRefresh, TOKEN_REFRESH_INTERVAL)
+        ]
     );
 }
 
@@ -237,13 +247,16 @@ fn schedules_the_refresh_no_sooner_than_the_interval() {
 fn schedules_no_refresh_without_a_callback() {
     let mut harness = Harness::connected(SocketId(1));
     let token = jwt(START_DATE.as_secs() + 3600);
-    assert_eq!(harness.handle(set_auth(&token)), []);
+    assert_eq!(harness.handle(set_auth(&token)), [publish_token(&token)]);
 }
 
 #[test]
 fn schedules_no_refresh_for_a_token_that_is_not_a_jwt() {
     let mut harness = Harness::connected_with_callback();
-    assert_eq!(harness.handle(set_auth("not.a-jwt")), []);
+    assert_eq!(
+        harness.handle(set_auth("not.a-jwt")),
+        [publish_token("not.a-jwt")]
+    );
 }
 
 #[test]
@@ -252,10 +265,13 @@ fn caps_the_refresh_at_one_year() {
     let token = jwt(u64::MAX / 4);
     assert_eq!(
         harness.handle(set_auth(&token)),
-        [Effect::Schedule(
-            TimerId::TokenRefresh,
-            Duration::from_secs(365 * 24 * 60 * 60) - TOKEN_REFRESH_LEEWAY,
-        )]
+        [
+            publish_token(&token),
+            Effect::Schedule(
+                TimerId::TokenRefresh,
+                Duration::from_secs(365 * 24 * 60 * 60) - TOKEN_REFRESH_LEEWAY,
+            )
+        ]
     );
 }
 
@@ -348,7 +364,11 @@ fn rejoins_with_a_fresh_token_after_an_expired_one() {
     );
     assert_eq!(
         harness.handle(fetched("t2", 2)),
-        [join_with("2", Some("t2")), schedule_join_timeout("2")]
+        [
+            publish_token("t2"),
+            join_with("2", Some("t2")),
+            schedule_join_timeout("2")
+        ]
     );
 }
 
@@ -420,10 +440,17 @@ fn waits_for_the_call_after_the_one_in_flight_when_a_token_expired() {
             cancel_join_timeout("1"),
         ]
     );
-    assert_eq!(harness.handle(fetched("t2", 2)), [fetch(3)]);
+    assert_eq!(
+        harness.handle(fetched("t2", 2)),
+        [publish_token("t2"), fetch(3)]
+    );
     assert_eq!(
         harness.handle(fetched("t3", 3)),
-        [join_with("2", Some("t3")), schedule_join_timeout("2")]
+        [
+            publish_token("t3"),
+            join_with("2", Some("t3")),
+            schedule_join_timeout("2")
+        ]
     );
 }
 
@@ -470,7 +497,7 @@ fn reads_no_expiry_from_a_token_whose_exp_is_not_a_number() {
         "eyJhbGciOiJIUzI1NiJ9.{}.signature",
         encode_base64_url(br#"{"exp":"soon"}"#)
     );
-    assert_eq!(harness.handle(set_auth(&token)), []);
+    assert_eq!(harness.handle(set_auth(&token)), [publish_token(&token)]);
 }
 
 #[test]
@@ -481,6 +508,7 @@ fn schedules_the_refresh_for_a_jwt_the_callback_returned() {
     assert_eq!(
         harness.handle(fetched(&token, 1)),
         [
+            publish_token(&token),
             Effect::Schedule(
                 TimerId::TokenRefresh,
                 Duration::from_secs(3600) - TOKEN_REFRESH_LEEWAY,
@@ -591,7 +619,11 @@ fn keeps_the_fetch_in_flight_when_the_app_sets_the_same_token() {
     assert_eq!(harness.handle(set_auth("t0")), []);
     assert_eq!(
         harness.handle(fetched("t1", 2)),
-        [join_with("1", Some("t1")), schedule_join_timeout("1")]
+        [
+            publish_token("t1"),
+            join_with("1", Some("t1")),
+            schedule_join_timeout("1")
+        ]
     );
 }
 
@@ -600,7 +632,7 @@ fn schedules_no_refresh_for_a_token_set_while_disconnected() {
     let mut harness = Harness::with_callback();
     assert_eq!(
         harness.handle(set_auth(&jwt(START_DATE.as_secs() + 3600))),
-        []
+        [publish_token(&jwt(START_DATE.as_secs() + 3600))]
     );
 }
 
@@ -611,5 +643,5 @@ fn reads_no_expiry_from_a_token_with_an_empty_signature() {
         "eyJhbGciOiJub25lIn0.{}.",
         encode_base64_url(format!(r#"{{"exp":{}}}"#, START_DATE.as_secs() + 3600).as_bytes())
     );
-    assert_eq!(harness.handle(set_auth(&token)), []);
+    assert_eq!(harness.handle(set_auth(&token)), [publish_token(&token)]);
 }

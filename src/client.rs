@@ -76,12 +76,24 @@ pub(crate) struct Inner {
     pub(crate) channels: Arc<Mutex<Registry>>,
     /// The client of the REST endpoints.
     pub(crate) http: Http,
+    /// The last token the shell published, which an HTTP broadcast sends.
+    access_token: Arc<Mutex<Option<AccessToken>>>,
 }
 
 impl Inner {
     /// A new waiter id.
     pub(crate) fn next_waiter(&self) -> WaiterId {
         WaiterId(self.last_waiter.fetch_add(1, Ordering::Relaxed) + 1)
+    }
+
+    /// The token an HTTP broadcast sends, as supabase-swift's
+    /// `httpSendAccessToken` without a callback: the one stored by
+    /// [`RealtimeClient::set_auth`], or `None` to send only the API key.
+    pub(crate) fn http_access_token(&self) -> Option<AccessToken> {
+        self.access_token
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// The registry of channels, locked.
@@ -732,6 +744,7 @@ impl RealtimeClientBuilder {
                 last_waiter: AtomicU64::new(0),
                 channels: shared.channels,
                 http,
+                access_token: shared.access_token,
             }),
         })
     }

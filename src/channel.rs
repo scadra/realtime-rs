@@ -294,8 +294,12 @@ impl RealtimeChannel {
     /// supabase-swift's `httpSend`: a `POST` to the REST endpoint of the
     /// topic, which needs no socket and no subscription.
     ///
-    /// The request carries the client's `apikey` and `X-Client-Info`. It
-    /// returns once the server accepts the broadcast with a `202`.
+    /// The request carries the client's `apikey` and `X-Client-Info`, and
+    /// `Authorization: Bearer <token>` with the stored token, the one
+    /// [`RealtimeClient::set_auth`](crate::RealtimeClient::set_auth) set or
+    /// the access token callback last returned; without one the server reads
+    /// only `apikey`. It returns once the server
+    /// accepts the broadcast with a `202`.
     ///
     /// Fails with [`ErrorKind::InvalidRequest`](crate::ErrorKind::InvalidRequest)
     /// when `payload` does not encode as JSON, and nothing is sent;
@@ -343,9 +347,10 @@ impl RealtimeChannel {
             .client
             .upgrade()
             .ok_or_else(RealtimeError::client_released)?;
+        let token = client.http_access_token();
         client
             .http
-            .send(self.topic(), event, body, content_type)
+            .send(self.topic(), event, body, content_type, token.as_ref())
             .await
     }
 

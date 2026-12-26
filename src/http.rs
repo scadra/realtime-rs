@@ -2,7 +2,7 @@
 
 use url::Url;
 
-use crate::{ErrorKind, RealtimeError, Result, endpoint};
+use crate::{ErrorKind, RealtimeError, Result, endpoint, machine::AccessToken};
 
 /// The HTTP client of a [`RealtimeClient`](crate::RealtimeClient), for
 /// [`RealtimeChannel::http_send`](crate::RealtimeChannel::http_send).
@@ -28,27 +28,29 @@ impl Http {
     }
 
     /// Posts `body` as a broadcast of `event` on `topic`, with the content
-    /// type `content_type`. A `202` is the server's acceptance; any other
-    /// status fails with [`ErrorKind::Server`] and the message of the body.
+    /// type `content_type` and `token`, when there is one, as a bearer. A
+    /// `202` is the server's acceptance; any other status fails with
+    /// [`ErrorKind::Server`] and the message of the body.
     pub(crate) async fn send(
         &self,
         topic: &str,
         event: &str,
         body: Vec<u8>,
         content_type: &'static str,
+        token: Option<&AccessToken>,
     ) -> Result<()> {
-        let response = self
+        let mut request = self
             .client
             .post(endpoint::broadcast_url(&self.url, topic, event))
             .header("apikey", &self.api_key)
             .header("X-Client-Info", self.client_info)
-            .header("Content-Type", content_type)
-            .body(body)
-            .send()
-            .await
-            .map_err(|error| {
-                RealtimeError::new(ErrorKind::Transport, error.to_string()).with_source(error)
-            })?;
+            .header("Content-Type", content_type);
+        if let Some(token) = token {
+            request = request.bearer_auth(token.as_str());
+        }
+        let response = request.body(body).send().await.map_err(|error| {
+            RealtimeError::new(ErrorKind::Transport, error.to_string()).with_source(error)
+        })?;
         let status = response.status().as_u16();
         if status == 202 {
             return Ok(());

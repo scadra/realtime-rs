@@ -194,6 +194,8 @@ pub(crate) struct Shell {
     /// The live channels, which the client handles share: the status of
     /// each goes there.
     channels: Arc<Mutex<Registry>>,
+    /// The last token published, for an HTTP broadcast.
+    published_token: Arc<Mutex<Option<AccessToken>>>,
     waiters: HashMap<WaiterId, oneshot::Sender<Outcome>>,
     /// The last socket id issued.
     last_socket: u64,
@@ -231,6 +233,8 @@ pub(crate) struct Shared {
     pub(crate) status: Arc<Mutex<RealtimeClientStatus>>,
     /// The channels created and not removed.
     pub(crate) channels: Arc<Mutex<Registry>>,
+    /// The last token the machine published, which an HTTP broadcast sends.
+    pub(crate) access_token: Arc<Mutex<Option<AccessToken>>>,
 }
 
 impl Shared {
@@ -239,6 +243,7 @@ impl Shared {
         Shared {
             status: Arc::new(Mutex::new(RealtimeClientStatus::Disconnected(None))),
             channels: Arc::default(),
+            access_token: Arc::default(),
         }
     }
 }
@@ -254,7 +259,11 @@ impl Shell {
         options: Options,
         shared: Shared,
     ) -> Self {
-        let Shared { status, channels } = shared;
+        let Shared {
+            status,
+            channels,
+            access_token: published_token,
+        } = shared;
         let request_timeout = options.timeout;
         Shell {
             machine: Machine::new(options),
@@ -266,6 +275,7 @@ impl Shell {
             status_subscribers: Vec::new(),
             heartbeat_subscribers: Vec::new(),
             channels,
+            published_token,
             waiters: HashMap::new(),
             last_socket: 0,
             connect_attempt: None,
@@ -506,6 +516,12 @@ impl Shell {
                 *self.status.lock().unwrap_or_else(PoisonError::into_inner) = status.clone();
                 self.status_subscribers
                     .retain(|subscriber| subscriber.send(status.clone()).is_ok());
+            }
+            Effect::PublishAccessToken(token) => {
+                *self
+                    .published_token
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = token;
             }
             Effect::PublishHeartbeat(event) => self
                 .heartbeat_subscribers

@@ -263,6 +263,9 @@ pub(crate) enum Effect {
     Resume(WaiterId, Outcome),
     /// Publishes a new connection status.
     PublishClientStatus(RealtimeClientStatus),
+    /// Publishes the stored token, which an HTTP broadcast sends; `None`
+    /// sends only the API key.
+    PublishAccessToken(Option<AccessToken>),
     /// Publishes a step of the heartbeat cycle.
     PublishHeartbeat(HeartbeatEvent),
     /// Publishes a new status of a channel.

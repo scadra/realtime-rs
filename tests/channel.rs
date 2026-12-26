@@ -1171,13 +1171,30 @@ async fn sends_the_key_the_client_info_and_the_content_type_with_an_http_broadca
             request.header("apikey"),
             request.header("x-client-info"),
             request.header("content-type"),
+            request.header("authorization"),
         ),
         (
             Some("anon-key"),
             Some(concat!("realtime-rs/", env!("CARGO_PKG_VERSION"))),
             Some("application/json"),
+            None,
         )
     );
+}
+
+#[tokio::test]
+async fn sends_the_token_the_app_set_as_the_bearer_of_an_http_broadcast() {
+    let server = Server::start().await;
+    let client = client(&server);
+    client.set_auth(Some("user-jwt".to_owned())).await;
+    let channel = client.channel("room:lobby");
+    let payload = json!({"x": 1});
+    let (sent, request) = tokio::join!(
+        channel.http_send("cursor", &payload),
+        server.answer_http(202, "")
+    );
+    sent.unwrap();
+    assert_eq!(request.header("authorization"), Some("Bearer user-jwt"));
 }
 
 #[tokio::test]

@@ -134,7 +134,8 @@ impl Machine {
         if !self.tokens.apply(Some(token.clone()), generation) {
             return Vec::new();
         }
-        let mut effects = self.schedule_token_refresh();
+        let mut effects = vec![Effect::PublishAccessToken(Some(token.clone()))];
+        effects.extend(self.schedule_token_refresh());
         effects.extend(self.push_access_token(&token));
         effects
     }
@@ -186,6 +187,9 @@ impl Machine {
         if generation == self.tokens.generation {
             if let TokenFetchResult::Returned(token) = result {
                 stored = self.tokens.apply(token, generation);
+            }
+            if stored {
+                effects.push(Effect::PublishAccessToken(self.tokens.token().cloned()));
             }
             // Scheduled even when nothing changed, so a callback that failed
             // or returned the same token is asked again.

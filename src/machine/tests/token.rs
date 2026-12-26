@@ -12,6 +12,11 @@ pub(super) fn set_auth(token: &str) -> Event {
     Event::SetAuth(Some(AccessToken::new(token)))
 }
 
+/// The machine publishes `token` as the one an HTTP broadcast sends.
+pub(super) fn publish_token(token: &str) -> Effect {
+    Effect::PublishAccessToken(Some(AccessToken::new(token)))
+}
+
 /// The `access_token` message with `ref_` that sends `token` to the join
 /// `join_ref` of the channel under test.
 pub(super) fn push_token(join_ref: &str, ref_: &str, token: &str) -> Effect {
@@ -30,7 +35,7 @@ pub(super) fn push_token(join_ref: &str, ref_: &str, token: &str) -> Effect {
 #[test]
 fn joins_with_the_token_the_app_set() {
     let mut harness = Harness::connected(SocketId(1));
-    assert_eq!(harness.handle(set_auth("t1")), []);
+    assert_eq!(harness.handle(set_auth("t1")), [publish_token("t1")]);
     assert_eq!(
         harness.handle(subscribe(WaiterId(2))),
         [
@@ -44,7 +49,7 @@ fn joins_with_the_token_the_app_set() {
 #[test]
 fn keeps_a_token_set_while_disconnected_for_the_next_join() {
     let mut harness = Harness::new();
-    assert_eq!(harness.handle(set_auth("t1")), []);
+    assert_eq!(harness.handle(set_auth("t1")), [publish_token("t1")]);
     harness.handle(subscribe(WaiterId(1)));
     assert_eq!(
         harness.handle(Event::SocketOpened(SocketId(1))),
@@ -61,7 +66,10 @@ fn keeps_a_token_set_while_disconnected_for_the_next_join() {
 #[test]
 fn sends_a_new_token_to_a_subscribed_channel() {
     let mut harness = Harness::subscribed(SocketId(1));
-    assert_eq!(harness.handle(set_auth("t1")), [push_token("1", "2", "t1")]);
+    assert_eq!(
+        harness.handle(set_auth("t1")),
+        [publish_token("t1"), push_token("1", "2", "t1")]
+    );
 }
 
 #[test]
@@ -76,14 +84,17 @@ fn sends_a_new_token_to_a_join_in_flight_that_carried_another() {
     let mut harness = Harness::connected(SocketId(1));
     harness.handle(set_auth("t1"));
     harness.handle(subscribe(WaiterId(2)));
-    assert_eq!(harness.handle(set_auth("t2")), [push_token("1", "2", "t2")]);
+    assert_eq!(
+        harness.handle(set_auth("t2")),
+        [publish_token("t2"), push_token("1", "2", "t2")]
+    );
 }
 
 #[test]
 fn sends_no_token_to_a_channel_without_a_join() {
     let mut harness = Harness::new();
     harness.handle(subscribe(WaiterId(1)));
-    assert_eq!(harness.handle(set_auth("t1")), []);
+    assert_eq!(harness.handle(set_auth("t1")), [publish_token("t1")]);
 }
 
 #[test]
@@ -130,7 +141,10 @@ fn sends_a_token_back_to_a_join_that_last_got_another() {
     harness.handle(set_auth("t1"));
     harness.handle(subscribe(WaiterId(2)));
     harness.handle(set_auth("t2"));
-    assert_eq!(harness.handle(set_auth("t1")), [push_token("1", "3", "t1")]);
+    assert_eq!(
+        harness.handle(set_auth("t1")),
+        [publish_token("t1"), push_token("1", "3", "t1")]
+    );
 }
 
 #[test]
@@ -138,7 +152,10 @@ fn sends_a_new_token_to_the_timed_out_join_of_a_channel_waiting_to_retry() {
     let mut harness = Harness::connected(SocketId(1));
     harness.handle(subscribe(WaiterId(2)));
     harness.handle(Event::TimerFired(join_timeout("1")));
-    assert_eq!(harness.handle(set_auth("t1")), [push_token("1", "2", "t1")]);
+    assert_eq!(
+        harness.handle(set_auth("t1")),
+        [publish_token("t1"), push_token("1", "2", "t1")]
+    );
 }
 
 #[test]
@@ -158,6 +175,7 @@ fn sends_a_new_token_to_each_channel_in_id_order() {
     assert_eq!(
         harness.handle(set_auth("t1")),
         [
+            publish_token("t1"),
             push_token("1", "3", "t1"),
             Effect::Send(Message {
                 join_ref: Some("2".to_owned()),
