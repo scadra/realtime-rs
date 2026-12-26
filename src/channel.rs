@@ -4,12 +4,13 @@
 use std::{
     fmt,
     marker::PhantomData,
-    pin::Pin,
+    pin::{Pin, pin},
     sync::{Arc, Mutex, PoisonError, Weak},
     task::{Context, Poll},
 };
 
 use futures_core::Stream;
+use futures_util::future::{self, Either};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
@@ -18,10 +19,10 @@ use crate::{
     BroadcastEvent, BroadcastMessage, RealtimeChannelConfiguration, RealtimeChannelStatus,
     RealtimeError, Result, TypedBroadcastMessage,
     broadcast::checked_event,
-    client::{Inner, wait},
+    client::{Inner, JOIN_TIMEOUT, wait},
     machine::{ChannelId, Outcome, WaiterId},
     protocol::FramePayload,
-    shell::Input,
+    shell::{self, Input},
 };
 
 /// A topic of a [`RealtimeClient`](crate::RealtimeClient), from
@@ -309,7 +310,9 @@ impl RealtimeChannel {
     /// [`ErrorKind::Transport`](crate::ErrorKind::Transport) when the request
     /// does not reach the server; with
     /// [`ErrorKind::AccessToken`](crate::ErrorKind::AccessToken) when the
-    /// access token callback fails, and nothing is sent; and with
+    /// access token callback fails, and nothing is sent; with
+    /// [`ErrorKind::Timeout`](crate::ErrorKind::Timeout) when the token and
+    /// the response take more than 10 seconds together; and with
     /// [`ErrorKind::NotConnected`](crate::ErrorKind::NotConnected) once the
     /// client is released.
     pub async fn http_send<E, T>(&self, event: E, payload: &T) -> Result<()>
@@ -350,11 +353,20 @@ impl RealtimeChannel {
             .client
             .upgrade()
             .ok_or_else(RealtimeError::client_released)?;
-        let token = client.http_access_token().await?;
-        client
-            .http
-            .send(self.topic(), event, body, content_type, token.as_ref())
-            .await
+        // The token fetch is inside the timeout, so a callback that hangs
+        // fails the call as a timeout.
+        let request = async {
+            let token = client.http_access_token().await?;
+            client
+                .http
+                .send(self.topic(), event, body, content_type, token.as_ref())
+                .await
+        };
+        let timeout = shell::sleep(JOIN_TIMEOUT);
+        match future::select(pin!(request), pin!(timeout)).await {
+            Either::Left((sent, _)) => sent,
+            Either::Right(((), _)) => Err(RealtimeError::http_send_timeout()),
+        }
     }
 
     /// The broadcasts of the event of `T` on the channel from now, as

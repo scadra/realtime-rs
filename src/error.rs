@@ -36,8 +36,9 @@ pub enum ErrorKind {
     /// stopped a subscribe. supabase-swift throws `CancellationError` there.
     Cancelled,
     /// The server did not answer in time, such as a heartbeat with no reply
-    /// by the next one, or a join or an acknowledged broadcast with no reply
-    /// within the timeout.
+    /// by the next one, a join or an acknowledged broadcast with no reply
+    /// within the timeout, or an HTTP broadcast with no token and response
+    /// within it.
     Timeout,
     /// The client is not connected, or a disconnect stopped a channel that
     /// was subscribing.
@@ -289,6 +290,12 @@ impl RealtimeError {
             return JoinRecovery::Fail;
         }
         JoinRecovery::of(self.code.as_deref(), &self.message)
+    }
+
+    /// The error of an HTTP broadcast with no token and response within the
+    /// timeout, as supabase-swift's `httpSend`.
+    pub(crate) fn http_send_timeout() -> Self {
+        RealtimeError::new(ErrorKind::Timeout, "http_send timed out")
     }
 
     /// The error of a push sent with `ack` with no reply within the timeout,

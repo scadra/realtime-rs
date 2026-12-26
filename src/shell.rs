@@ -953,7 +953,7 @@ extern "C" {
 /// A wait that ends `duration` from the call, not from its first poll.
 // Native targets time the wait with Tokio.
 #[cfg(not(target_arch = "wasm32"))]
-fn sleep(duration: Duration) -> tokio::time::Sleep {
+pub(crate) fn sleep(duration: Duration) -> tokio::time::Sleep {
     tokio::time::sleep(duration)
 }
 
@@ -962,7 +962,9 @@ fn sleep(duration: Duration) -> tokio::time::Sleep {
 // objects stay on its one thread, so the wrapper only lets the wait cross
 // the `Send` bound of a task.
 #[cfg(target_arch = "wasm32")]
-fn sleep(duration: Duration) -> send_wrapper::SendWrapper<gloo_timers::future::TimeoutFuture> {
+pub(crate) fn sleep(
+    duration: Duration,
+) -> send_wrapper::SendWrapper<gloo_timers::future::TimeoutFuture> {
     send_wrapper::SendWrapper::new(gloo_timers::future::TimeoutFuture::new(timeout_millis(
         duration,
     )))

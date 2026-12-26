@@ -1366,3 +1366,28 @@ async fn fails_an_http_broadcast_whose_callback_fails_without_sending_it() {
     );
     assert!(!server.is_reached_within(Duration::from_millis(200)).await);
 }
+
+#[tokio::test(start_paused = true)]
+async fn fails_an_http_broadcast_whose_callback_does_not_answer_after_ten_seconds() {
+    let server = Server::start().await;
+    let client = RealtimeClient::builder(server.url(), "anon-key")
+        .access_token(std::future::pending::<Result<Option<String>, std::io::Error>>)
+        .build()
+        .unwrap();
+    let channel = client.channel("room:lobby");
+    let start = tokio::time::Instant::now();
+    let sent = timeout(
+        Duration::from_secs(60),
+        channel.http_send("cursor", &json!({"x": 1})),
+    )
+    .await;
+    let error = sent.unwrap().unwrap_err();
+    assert_eq!(
+        (error.kind(), error.message(), start.elapsed()),
+        (
+            ErrorKind::Timeout,
+            "http_send timed out",
+            Duration::from_secs(10)
+        )
+    );
+}

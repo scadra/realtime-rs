@@ -25,9 +25,10 @@ use crate::{
     shell::{self, Input, Shared, Shell},
 };
 
-/// How long a join, a leave or a push that waits for its reply waits, as
+/// How long a join, a leave or a push that waits for its reply waits, and
+/// how long an HTTP broadcast waits for its token and its response, as
 /// supabase-swift's default `requestTimeout`.
-const JOIN_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const JOIN_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The shortest time between two calls of the access token callback, as
 /// supabase-swift's `accessTokenRefreshInterval`.
