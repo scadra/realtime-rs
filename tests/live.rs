@@ -388,3 +388,29 @@ async fn returns_from_an_acknowledged_broadcast_that_reaches_another_client() {
     sender.disconnect().await;
     receiver.disconnect().await;
 }
+
+#[tokio::test]
+#[ignore = "needs supabase start"]
+async fn delivers_a_broadcast_sent_over_http_without_a_socket() {
+    let (sender, receiver) = (client(ANON_KEY), client(ANON_KEY));
+    let topic = "room:broadcast-http";
+    let receiving = receiver.channel(topic);
+    let mut messages = receiving.broadcasts("cursor");
+    timeout(WAIT, receiving.subscribe()).await.unwrap().unwrap();
+    timeout(
+        WAIT,
+        sender.channel(topic).http_send("cursor", &json!({"x": 1})),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let message = timeout(WAIT, messages.next()).await.unwrap().unwrap();
+    assert_eq!(
+        (message.payload(), sender.status()),
+        (
+            &BroadcastPayload::Json(json!({"x": 1})),
+            RealtimeClientStatus::Disconnected(None)
+        )
+    );
+    receiver.disconnect().await;
+}
