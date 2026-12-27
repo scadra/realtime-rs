@@ -42,6 +42,11 @@ async fn within_wait<T>(future: impl Future<Output = T>) -> T {
 /// The anon key of every `supabase start` stack, a public demo key.
 const ANON_KEY: &str = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6ImFub24iLCJleHAiOjE5ODM4MTI5OTZ9.CRXP1A7WOeoJeXxjNni43kdQwgnWNReilDMblYTn_I0";
 
+/// A token of the `authenticated` role, signed with the demo JWT secret of
+/// every `supabase start` stack, which the policies of
+/// `tests/supabase/migrations` let read and write `rust-private:` topics.
+const AUTHENTICATED_TOKEN: &str = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6ImF1dGhlbnRpY2F0ZWQiLCJleHAiOjE5ODM4MTI5OTZ9.ngx5ly2-mJLWvnIJcN0TidZYlRiVjae76Jt30y4MhJA";
+
 /// The Realtime URL of the stack: `SUPABASE_URL` at build time when set,
 /// else the CLI's default API port. The JavaScript host has no environment
 /// to read.
@@ -340,4 +345,47 @@ async fn fails_at_once_to_subscribe_to_a_private_channel_no_policy_lets_it_read(
         )
     );
     within_wait(client.disconnect()).await;
+}
+
+/// A client of the stack signed in as the `authenticated` role, and its
+/// private channel on `topic`, subscribed.
+async fn private_subscriber(topic: &str) -> (RealtimeClient, supabase_realtime::RealtimeChannel) {
+    let client = client(ANON_KEY);
+    within_wait(client.set_auth(Some(AUTHENTICATED_TOKEN.to_owned()))).await;
+    let channel = client.channel_with(topic, RealtimeChannelConfiguration::new().private(true));
+    within_wait(channel.subscribe()).await.unwrap();
+    (client, channel)
+}
+
+#[test]
+#[ignore = "needs supabase start"]
+async fn delivers_a_broadcast_on_a_private_channel_a_policy_lets_it_use() {
+    let topic = "rust-private:web-broadcast";
+    let (receiver, receiving) = private_subscriber(topic).await;
+    let mut messages = receiving.broadcasts("cursor");
+    let (sender, sending) = private_subscriber(topic).await;
+    within_wait(sending.broadcast("cursor", &json!({"x": 1})))
+        .await
+        .unwrap();
+    let message = within_wait(messages.next()).await.unwrap();
+    assert_eq!(message.payload(), &BroadcastPayload::Json(json!({"x": 1})));
+    within_wait(sender.disconnect()).await;
+    within_wait(receiver.disconnect()).await;
+}
+
+#[test]
+#[ignore = "needs supabase start"]
+async fn delivers_a_broadcast_sent_over_http_on_a_private_channel() {
+    let topic = "rust-private:web-broadcast-http";
+    let (receiver, receiving) = private_subscriber(topic).await;
+    let mut messages = receiving.broadcasts("cursor");
+    let sender = client(ANON_KEY);
+    within_wait(sender.set_auth(Some(AUTHENTICATED_TOKEN.to_owned()))).await;
+    let sending = sender.channel_with(topic, RealtimeChannelConfiguration::new().private(true));
+    within_wait(sending.http_send("cursor", &json!({"x": 1})))
+        .await
+        .unwrap();
+    let message = within_wait(messages.next()).await.unwrap();
+    assert_eq!(message.payload(), &BroadcastPayload::Json(json!({"x": 1})));
+    within_wait(receiver.disconnect()).await;
 }
