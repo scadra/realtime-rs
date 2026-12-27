@@ -27,21 +27,23 @@ impl Http {
         })
     }
 
-    /// Posts `body` as a broadcast of `event` on `topic`, with the content
-    /// type `content_type` and `token`, when there is one, as a bearer. A
-    /// `202` is the server's acceptance; any other status fails with
-    /// [`ErrorKind::Server`] and the message of the body.
+    /// Posts `body` as a broadcast of `event` on `topic`, of a channel that
+    /// is `private` or not, with the content type `content_type` and
+    /// `token`, when there is one, as a bearer. A `202` is the server's
+    /// acceptance; any other status fails with [`ErrorKind::Server`] and the
+    /// message of the body.
     pub(crate) async fn send(
         &self,
         topic: &str,
         event: &str,
+        private: bool,
         body: Vec<u8>,
         content_type: &'static str,
         token: Option<&AccessToken>,
     ) -> Result<()> {
         let mut request = self
             .client
-            .post(endpoint::broadcast_url(&self.url, topic, event))
+            .post(endpoint::broadcast_url(&self.url, topic, event, private))
             .header("apikey", &self.api_key)
             .header("X-Client-Info", self.client_info)
             .header("Content-Type", content_type);

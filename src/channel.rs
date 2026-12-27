@@ -294,7 +294,10 @@ impl RealtimeChannel {
     /// Sends a broadcast of `event` with `payload` over HTTP, as
     /// supabase-swift's `httpSend`: a `POST` to the REST endpoint of the
     /// topic, which needs no socket and no subscription. It needs a Realtime
-    /// server 2.97.0 or later, which has this endpoint.
+    /// server 2.97.0 or later, which has this endpoint. The request of a
+    /// [private](crate::RealtimeChannelConfiguration::private) channel asks
+    /// for `private=true`, so the server checks it against the policies of
+    /// the topic.
     ///
     /// The request carries the client's `apikey` and `X-Client-Info`, and
     /// `Authorization: Bearer <token>` when there is a token. With an
@@ -386,7 +389,14 @@ impl RealtimeChannel {
             let token = client.http_access_token().await?;
             client
                 .http
-                .send(self.topic(), event, body, content_type, token.as_ref())
+                .send(
+                    self.topic(),
+                    event,
+                    self.inner.configuration.private,
+                    body,
+                    content_type,
+                    token.as_ref(),
+                )
                 .await
         };
         let timeout = shell::sleep(JOIN_TIMEOUT);

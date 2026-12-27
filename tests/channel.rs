@@ -1404,3 +1404,23 @@ async fn fails_an_http_broadcast_on_a_removed_channel_without_sending_it() {
     assert_eq!(sent.unwrap().unwrap_err().kind(), ErrorKind::ChannelRemoved);
     assert!(!server.is_reached_within(Duration::from_millis(200)).await);
 }
+
+#[tokio::test]
+async fn posts_the_http_broadcast_of_a_private_channel_as_private() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel_with(
+        "room:lobby",
+        RealtimeChannelConfiguration::new().private(true),
+    );
+    let payload = json!({"x": 1});
+    let (sent, request) = tokio::join!(
+        channel.http_send("cursor", &payload),
+        server.answer_http(202, "")
+    );
+    sent.unwrap();
+    assert_eq!(
+        request.path,
+        "/realtime/v1/api/broadcast/room%3Alobby/events/cursor?private=true"
+    );
+}
