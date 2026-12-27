@@ -423,7 +423,9 @@ async fn fails_at_once_to_subscribe_to_a_private_channel_no_policy_lets_it_read(
         "rust-private-denied",
         RealtimeChannelConfiguration::new().private(true),
     );
-    let error = timeout(WAIT, channel.subscribe())
+    // The server waits 5 seconds before it refuses a join; a bound under the
+    // 10 second join timeout shows that the refusal, not the timeout, ends it.
+    let error = timeout(Duration::from_secs(9), channel.subscribe())
         .await
         .unwrap()
         .unwrap_err();
