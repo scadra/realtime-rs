@@ -79,8 +79,9 @@ fn refusal_message(status: u16, body: &[u8]) -> String {
 
 /// The reqwest client. On native targets a redirect to another origin is not
 /// followed, as in postgrest-rs, so no other host receives the key or the
-/// payload, no request sends a `Referer`, and the TLS is rustls with ring and
-/// the webpki roots, as the WebSocket of tokio-tungstenite.
+/// payload, no request sends a `Referer` or is replayed, and the TLS is
+/// rustls with ring and the webpki roots, as the WebSocket of
+/// tokio-tungstenite.
 fn client() -> Result<reqwest::Client> {
     // wasm32 sends through the `fetch` of its JavaScript host, which does TLS
     // and follows redirects itself.
@@ -112,9 +113,12 @@ fn client() -> Result<reqwest::Client> {
                 attempt.stop()
             }
         });
+        // A replay can deliver the broadcast twice, and reqwest replays some
+        // refused HTTP/2 requests once an app enables its `http2` feature.
         reqwest::Client::builder()
             .tls_backend_preconfigured(tls)
             .redirect(policy)
+            .retry(reqwest::retry::never())
             .referer(false)
     };
     builder
