@@ -1,7 +1,7 @@
 //! Connect, disconnect, status, heartbeats, subscribe, unsubscribe, channel
-//! removal, the access token and broadcasts, through the public API, against a real
-//! Realtime server: the local stack of `supabase start`, as supabase-swift's
-//! `RealtimeIntegrationTests`.
+//! removal, the access token, broadcasts and private channels, through the
+//! public API, against a real Realtime server: the local stack of
+//! `supabase start`, as supabase-swift's `RealtimeIntegrationTests`.
 //!
 //! The tests are ignored by default. To run them:
 //!
@@ -413,4 +413,33 @@ async fn delivers_a_broadcast_sent_over_http_without_a_socket() {
         )
     );
     receiver.disconnect().await;
+}
+
+#[tokio::test]
+#[ignore = "needs supabase start"]
+async fn fails_at_once_to_subscribe_to_a_private_channel_no_policy_lets_it_read() {
+    let client = client(ANON_KEY);
+    let channel = client.channel_with(
+        "rust-private-denied",
+        RealtimeChannelConfiguration::new().private(true),
+    );
+    let error = timeout(WAIT, channel.subscribe())
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(
+        (
+            error.kind(),
+            error.code(),
+            error.is_retryable(),
+            channel.status(),
+        ),
+        (
+            ErrorKind::Unauthorized,
+            Some("Unauthorized"),
+            false,
+            RealtimeChannelStatus::Failed(error.clone()),
+        )
+    );
+    client.disconnect().await;
 }

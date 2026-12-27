@@ -1,7 +1,7 @@
 //! Connect, disconnect, heartbeats, subscribe, unsubscribe, channel removal,
-//! the access token and broadcasts through the public API on wasm32, over the default
-//! transport, against the local stack of `supabase start`. They run in Node
-//! and in a headless browser.
+//! the access token, broadcasts and private channels through the public API
+//! on wasm32, over the default transport, against the local stack of
+//! `supabase start`. They run in Node and in a headless browser.
 //!
 //! The tests are ignored by default. To run them, start the stack as
 //! `tests/live.rs` says, then:
@@ -308,4 +308,30 @@ async fn delivers_a_broadcast_sent_over_http_without_a_socket() {
         )
     );
     within_wait(receiver.disconnect()).await;
+}
+
+#[test]
+#[ignore = "needs supabase start"]
+async fn fails_at_once_to_subscribe_to_a_private_channel_no_policy_lets_it_read() {
+    let client = client(ANON_KEY);
+    let channel = client.channel_with(
+        "rust-web-private-denied",
+        RealtimeChannelConfiguration::new().private(true),
+    );
+    let error = within_wait(channel.subscribe()).await.unwrap_err();
+    assert_eq!(
+        (
+            error.kind(),
+            error.code(),
+            error.is_retryable(),
+            channel.status(),
+        ),
+        (
+            ErrorKind::Unauthorized,
+            Some("Unauthorized"),
+            false,
+            RealtimeChannelStatus::Failed(error.clone()),
+        )
+    );
+    within_wait(client.disconnect()).await;
 }
