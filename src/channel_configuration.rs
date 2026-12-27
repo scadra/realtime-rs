@@ -31,6 +31,7 @@
 pub struct RealtimeChannelConfiguration {
     pub(crate) receives_own_broadcasts: bool,
     pub(crate) acknowledges_broadcasts: bool,
+    pub(crate) private: bool,
 }
 
 impl RealtimeChannelConfiguration {
@@ -56,6 +57,21 @@ impl RealtimeChannelConfiguration {
     /// refusal goes unseen.
     pub fn acknowledges_broadcasts(mut self, on: bool) -> Self {
         self.acknowledges_broadcasts = on;
+        self
+    }
+
+    /// Sets whether the channel is private, as supabase-swift's `isPrivate`.
+    /// Defaults to `false`.
+    ///
+    /// For a private channel, the server works out the caller's permissions
+    /// from the `realtime.messages` row level security policies and the
+    /// token when the channel joins, and checks every broadcast and presence
+    /// call against them. A caller the policies do not let read the topic
+    /// fails its subscribe with
+    /// [`ErrorKind::Unauthorized`](crate::ErrorKind::Unauthorized). See the
+    /// [Realtime authorization guide](https://supabase.com/docs/guides/realtime/authorization).
+    pub fn private(mut self, on: bool) -> Self {
+        self.private = on;
         self
     }
 }

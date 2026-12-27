@@ -33,8 +33,8 @@ pub(super) fn rejoin_delay(attempt: u32) -> Duration {
 
 /// The payload of a `phx_join`, as supabase-swift's `RealtimeJoinConfig`
 /// encodes `configuration`, and `access_token` when a token is set. The
-/// other options of broadcast, presence, Postgres changes and private
-/// channels come with their issues.
+/// other options of broadcast, presence and Postgres changes come with their
+/// issues.
 fn join_payload(
     version: &str,
     configuration: &RealtimeChannelConfiguration,
@@ -48,7 +48,7 @@ fn join_payload(
         },
         "presence": {"key": "", "enabled": false},
         "postgres_changes": [],
-        "private": false,
+        "private": configuration.private,
     });
     let mut payload = Map::from_iter([
         ("config".to_owned(), config),
