@@ -815,6 +815,49 @@ async fn sends_the_persist_metadata_of_a_broadcast_to_store() {
 }
 
 #[tokio::test]
+async fn refuses_to_store_a_broadcast_on_a_public_channel_and_sends_nothing() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let (subscribed, mut socket) = tokio::join!(channel.subscribe(), accept_and_confirm(&server));
+    subscribed.unwrap();
+    let error = channel
+        .broadcast_with(
+            "cursor",
+            &json!({"x": 1}),
+            BroadcastOptions::new().persist(),
+        )
+        .await
+        .unwrap_err();
+    channel.broadcast("next", &json!({})).await.unwrap();
+    let mut expected = vec![3, 1, 1, 19, 4, 0, 1];
+    expected.extend_from_slice(b"12realtime:room:lobbynext{}");
+    assert_eq!(
+        (
+            error.kind(),
+            error.is_retryable(),
+            read_binary(&mut socket).await
+        ),
+        (ErrorKind::InvalidRequest, false, expected)
+    );
+}
+
+#[tokio::test]
+async fn refuses_a_payload_that_is_not_an_object_before_the_storing_on_a_public_channel() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let error = channel
+        .broadcast_with("cursor", &json!([1]), BroadcastOptions::new().persist())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "the payload does not encode as a JSON object"
+    );
+}
+
+#[tokio::test]
 async fn fails_a_broadcast_on_a_channel_that_is_not_subscribed() {
     let server = Server::start().await;
     let client = client(&server);

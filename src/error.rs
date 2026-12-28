@@ -360,6 +360,16 @@ impl RealtimeError {
         )
     }
 
+    /// The error of a broadcast to store on a channel that is not private,
+    /// which the server would ignore while it still acknowledges the
+    /// message.
+    pub(crate) fn persist_on_a_public_channel() -> Self {
+        RealtimeError::new(
+            ErrorKind::InvalidRequest,
+            "only a private channel can store a broadcast message; set `private` on the channel configuration",
+        )
+    }
+
     /// The error of a broadcast whose payload is not a JSON object.
     pub(crate) fn not_a_json_object() -> Self {
         RealtimeError::new(

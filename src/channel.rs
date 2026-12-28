@@ -12,7 +12,7 @@ use std::{
 use futures_core::Stream;
 use futures_util::future::{self, Either};
 use serde::{Serialize, de::DeserializeOwned};
-use serde_json::{Map, Value};
+use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{
@@ -225,7 +225,11 @@ impl RealtimeChannel {
     /// [`RealtimeChannel::broadcast`], with `options`: with
     /// [`BroadcastOptions::persist`], the server also stores the message.
     ///
-    /// Returns and fails as [`RealtimeChannel::broadcast`].
+    /// Returns and fails as [`RealtimeChannel::broadcast`], and also with
+    /// [`ErrorKind::InvalidRequest`](crate::ErrorKind::InvalidRequest),
+    /// before anything is sent, when `options` ask to store the message on
+    /// a channel that is not
+    /// [private](crate::RealtimeChannelConfiguration::private).
     pub async fn broadcast_with<T>(
         &self,
         event: impl Into<String>,
@@ -240,12 +244,8 @@ impl RealtimeChannel {
             Ok(_) => return Err(RealtimeError::not_a_json_object()),
             Err(error) => return Err(RealtimeError::not_a_json_object().with_source(error)),
         };
-        self.send_broadcast(
-            event.into(),
-            FramePayload::Json(object),
-            options.frame_metadata(),
-        )
-        .await
+        self.send_broadcast(event.into(), FramePayload::Json(object), &options)
+            .await
     }
 
     /// Sends `data` to the channel's subscribers as the broadcast `event`,
@@ -276,8 +276,12 @@ impl RealtimeChannel {
         event: impl Into<String>,
         data: impl Into<Vec<u8>>,
     ) -> Result<()> {
-        self.send_broadcast(event.into(), FramePayload::Binary(data.into()), None)
-            .await
+        self.send_broadcast(
+            event.into(),
+            FramePayload::Binary(data.into()),
+            &BroadcastOptions::new(),
+        )
+        .await
     }
 
     /// Sends `message` as the broadcast of its type's
@@ -292,15 +296,21 @@ impl RealtimeChannel {
         self.broadcast(checked_event::<T>(), message).await
     }
 
-    /// Sends the broadcast `event` with `payload` and the frame `metadata`,
-    /// and waits until the frame is queued, or acknowledged on a channel
-    /// that asks for it, or the call fails.
+    /// Sends the broadcast `event` with `payload` and `options`, and waits
+    /// until the frame is queued, or acknowledged on a channel that asks for
+    /// it, or the call fails. Options that store the message on a channel
+    /// that is not private fail at once, as supabase-swift's
+    /// `checkCanPersist`, after the payload is encoded.
     async fn send_broadcast(
         &self,
         event: String,
         payload: FramePayload,
-        metadata: Option<Map<String, Value>>,
+        options: &BroadcastOptions,
     ) -> Result<()> {
+        if options.persists() && !self.inner.configuration.private {
+            return Err(RealtimeError::persist_on_a_public_channel());
+        }
+        let metadata = options.frame_metadata();
         let outcome = self
             .wait_for(|waiter, reply| Input::Broadcast {
                 channel: self.inner.id,

@@ -67,7 +67,11 @@ impl BroadcastOptions {
     /// server ignores the request and acknowledges the message as sent.
     /// Over the socket, only a channel that
     /// [acknowledges broadcasts](crate::RealtimeChannelConfiguration::acknowledges_broadcasts)
-    /// learns whether the server stored the message.
+    /// learns whether the server stored the message. On a channel that is not
+    /// private, the broadcast fails with
+    /// [`ErrorKind::InvalidRequest`](crate::ErrorKind::InvalidRequest) and
+    /// nothing is sent, since the server would ignore the request and still
+    /// acknowledge the message.
     pub fn persist(mut self) -> Self {
         self.persist = Some(Persist::MaxRetention);
         self
@@ -83,6 +87,11 @@ impl BroadcastOptions {
     pub fn persist_for(mut self, ttl: Duration) -> Self {
         self.persist = Some(Persist::For(ttl));
         self
+    }
+
+    /// Whether the options ask the server to store the message.
+    pub(crate) fn persists(&self) -> bool {
+        self.persist.is_some()
     }
 
     /// The frame metadata of a broadcast over the socket: `{"persist": true}`
