@@ -1173,6 +1173,44 @@ async fn fails_an_acknowledged_broadcast_over_the_size_limit_as_too_large() {
 }
 
 #[tokio::test]
+async fn fails_an_acknowledged_broadcast_the_server_delivered_without_storing() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel_with(
+        "room:lobby",
+        RealtimeChannelConfiguration::new()
+            .private(true)
+            .acknowledges_broadcasts(true),
+    );
+    let (subscribed, mut socket) = tokio::join!(channel.subscribe(), accept_and_confirm(&server));
+    subscribed.unwrap();
+    let refuse = async {
+        read_binary(&mut socket).await;
+        reply(
+            &mut socket,
+            "2",
+            "error",
+            json!({"error": "persistence_unauthorized"}),
+        )
+        .await;
+    };
+    let payload = json!({"x": 1});
+    let (sent, ()) = tokio::join!(
+        channel.broadcast_with("cursor", &payload, BroadcastOptions::new().persist()),
+        refuse
+    );
+    let error = sent.unwrap_err();
+    assert_eq!(
+        (error.kind(), error.code(), error.message()),
+        (
+            ErrorKind::Server,
+            Some("persistence_unauthorized"),
+            "the broadcast was delivered but not stored: the sender has no persistence policy"
+        )
+    );
+}
+
+#[tokio::test]
 async fn fails_an_acknowledged_broadcast_of_a_channel_that_is_removed() {
     let server = Server::start().await;
     let (client, channel, mut socket) = subscribed_acknowledging(&server).await;

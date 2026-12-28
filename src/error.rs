@@ -265,8 +265,10 @@ impl RealtimeError {
     /// The error of a push sent with `ack` that the server refused with
     /// `reason`, as supabase-swift's `ackError`. The server answers a payload
     /// over the project's size limit with the bare reason
-    /// `payload_size_exceeded`; any other reason that starts with a code sets
-    /// [`RealtimeError::code`].
+    /// `payload_size_exceeded`; a broadcast it did not store has the bare
+    /// code `persistence_unauthorized`, `persistence_failed` or
+    /// `persistence_invalid_ttl`, which gets Swift's message; any other
+    /// reason that starts with a code sets [`RealtimeError::code`].
     pub(crate) fn ack_error(reason: &str) -> Self {
         if reason == "payload_size_exceeded" {
             return RealtimeError {
@@ -277,9 +279,26 @@ impl RealtimeError {
                 )
             };
         }
+        let persistence = match reason {
+            "persistence_unauthorized" => {
+                "the broadcast was delivered but not stored: the sender has no persistence policy"
+            }
+            "persistence_failed" => {
+                "the broadcast was delivered but not stored: the server could not store it"
+            }
+            "persistence_invalid_ttl" => {
+                "the broadcast was neither delivered nor stored: the server refused its ttl"
+            }
+            _ => {
+                return RealtimeError {
+                    code: parse_code(reason).map(str::to_owned),
+                    ..RealtimeError::new(ErrorKind::Server, reason)
+                };
+            }
+        };
         RealtimeError {
-            code: parse_code(reason).map(str::to_owned),
-            ..RealtimeError::new(ErrorKind::Server, reason)
+            code: Some(reason.to_owned()),
+            ..RealtimeError::new(ErrorKind::Server, persistence)
         }
     }
 
@@ -664,6 +683,59 @@ mod tests {
                 "broadcast payload is over the project's size limit",
                 None,
                 false
+            )
+        );
+    }
+
+    /// The kind, message, code and retry of the ack error of `reason`.
+    fn ack(reason: &str) -> (ErrorKind, String, Option<String>, bool) {
+        let error = RealtimeError::ack_error(reason);
+        (
+            error.kind(),
+            error.message().to_owned(),
+            error.code().map(str::to_owned),
+            error.is_retryable(),
+        )
+    }
+
+    #[test]
+    fn reads_a_broadcast_the_sender_may_not_store() {
+        assert_eq!(
+            ack("persistence_unauthorized"),
+            (
+                ErrorKind::Server,
+                "the broadcast was delivered but not stored: the sender has no persistence policy"
+                    .to_owned(),
+                Some("persistence_unauthorized".to_owned()),
+                true
+            )
+        );
+    }
+
+    #[test]
+    fn reads_a_broadcast_the_server_could_not_store() {
+        assert_eq!(
+            ack("persistence_failed"),
+            (
+                ErrorKind::Server,
+                "the broadcast was delivered but not stored: the server could not store it"
+                    .to_owned(),
+                Some("persistence_failed".to_owned()),
+                true
+            )
+        );
+    }
+
+    #[test]
+    fn reads_a_broadcast_whose_ttl_the_server_refused() {
+        assert_eq!(
+            ack("persistence_invalid_ttl"),
+            (
+                ErrorKind::Server,
+                "the broadcast was neither delivered nor stored: the server refused its ttl"
+                    .to_owned(),
+                Some("persistence_invalid_ttl".to_owned()),
+                true
             )
         );
     }
