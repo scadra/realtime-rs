@@ -230,6 +230,16 @@ impl RealtimeChannel {
     /// before anything is sent, when `options` ask to store the message on
     /// a channel that is not
     /// [private](crate::RealtimeChannelConfiguration::private).
+    ///
+    /// On a channel that
+    /// [acknowledges broadcasts](crate::RealtimeChannelConfiguration::acknowledges_broadcasts),
+    /// a message the server delivered but did not store fails with
+    /// [`ErrorKind::Server`](crate::ErrorKind::Server) and the
+    /// [code](crate::RealtimeError::code) `persistence_unauthorized`, when
+    /// the sender has no `persistence` policy, or `persistence_failed`; and a
+    /// ttl the server refused, which it neither delivered nor stored, fails
+    /// with `persistence_invalid_ttl`. These codes need a Realtime server
+    /// 2.151.4 or later.
     pub async fn broadcast_with<T>(
         &self,
         event: impl Into<String>,
@@ -284,11 +294,8 @@ impl RealtimeChannel {
     /// [`RealtimeChannel::broadcast_bytes`], with `options`: with
     /// [`BroadcastOptions::persist`], the server also stores the message.
     ///
-    /// Returns and fails as [`RealtimeChannel::broadcast_bytes`], and also
-    /// with [`ErrorKind::InvalidRequest`](crate::ErrorKind::InvalidRequest),
-    /// before anything is sent, when `options` ask to store the message on
-    /// a channel that is not
-    /// [private](crate::RealtimeChannelConfiguration::private).
+    /// Returns and fails as [`RealtimeChannel::broadcast_with`], except that
+    /// `data` is never refused.
     pub async fn broadcast_bytes_with(
         &self,
         event: impl Into<String>,
@@ -415,8 +422,8 @@ impl RealtimeChannel {
     /// a channel that is not
     /// [private](crate::RealtimeChannelConfiguration::private). A ttl the
     /// server does not allow fails with
-    /// [`ErrorKind::Server`](crate::ErrorKind::Server) and the server's
-    /// message.
+    /// [`ErrorKind::Server`](crate::ErrorKind::Server), the server's message
+    /// and no code.
     pub async fn http_send_with<E, T>(
         &self,
         event: E,

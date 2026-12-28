@@ -67,7 +67,8 @@ impl BroadcastOptions {
     /// Asks the server to store the message for its maximum retention, so
     /// that a channel that joins later with broadcast replay receives it.
     ///
-    /// Storing needs a Realtime server 2.150.0 or later, a
+    /// Storing needs a Realtime server 2.150.0 or later, and 2.151.4 or
+    /// later for the codes of a message the server did not store, a
     /// [private](crate::RealtimeChannelConfiguration::private) channel and a
     /// `persistence` policy on `realtime.messages` for the sender. An older
     /// server ignores the request and acknowledges the message as sent.

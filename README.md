@@ -10,7 +10,9 @@ changes over a WebSocket, on native targets and on `wasm32-unknown-unknown`.
 > callback refreshes. It sends and receives broadcasts, as JSON or raw bytes,
 > typed by event or not, and on request receives its own broadcasts and waits
 > for the server to acknowledge each broadcast it sends. It also sends
-> broadcasts over HTTP, with no socket; presence and Postgres changes come next.
+> broadcasts over HTTP, with no socket, and on a private channel asks the server
+> to store a broadcast, over the socket or HTTP; presence and Postgres changes
+> come next.
 > Do not use it in production.
 
 ## Example
