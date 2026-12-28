@@ -276,12 +276,27 @@ impl RealtimeChannel {
         event: impl Into<String>,
         data: impl Into<Vec<u8>>,
     ) -> Result<()> {
-        self.send_broadcast(
-            event.into(),
-            FramePayload::Binary(data.into()),
-            &BroadcastOptions::new(),
-        )
-        .await
+        self.broadcast_bytes_with(event, data, BroadcastOptions::new())
+            .await
+    }
+
+    /// Sends `data` as the broadcast `event`, as
+    /// [`RealtimeChannel::broadcast_bytes`], with `options`: with
+    /// [`BroadcastOptions::persist`], the server also stores the message.
+    ///
+    /// Returns and fails as [`RealtimeChannel::broadcast_bytes`], and also
+    /// with [`ErrorKind::InvalidRequest`](crate::ErrorKind::InvalidRequest),
+    /// before anything is sent, when `options` ask to store the message on
+    /// a channel that is not
+    /// [private](crate::RealtimeChannelConfiguration::private).
+    pub async fn broadcast_bytes_with(
+        &self,
+        event: impl Into<String>,
+        data: impl Into<Vec<u8>>,
+        options: BroadcastOptions,
+    ) -> Result<()> {
+        self.send_broadcast(event.into(), FramePayload::Binary(data.into()), &options)
+            .await
     }
 
     /// Sends `message` as the broadcast of its type's

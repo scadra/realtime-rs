@@ -7,7 +7,9 @@ use serde_json::{Map, Value, json};
 
 /// The options of one broadcast, which
 /// [`RealtimeChannel::broadcast_with`](crate::RealtimeChannel::broadcast_with)
-/// takes. Every option is off by default.
+/// and
+/// [`RealtimeChannel::broadcast_bytes_with`](crate::RealtimeChannel::broadcast_bytes_with)
+/// take. Every option is off by default.
 ///
 /// # Example
 ///

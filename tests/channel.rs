@@ -843,6 +843,49 @@ async fn refuses_to_store_a_broadcast_on_a_public_channel_and_sends_nothing() {
 }
 
 #[tokio::test]
+async fn sends_the_persist_metadata_of_raw_bytes_to_store() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel_with(
+        "room:lobby",
+        RealtimeChannelConfiguration::new().private(true),
+    );
+    let (subscribed, mut socket) = tokio::join!(channel.subscribe(), accept_and_confirm(&server));
+    subscribed.unwrap();
+    channel
+        .broadcast_bytes_with(
+            "frame",
+            vec![0xDE, 0xAD],
+            BroadcastOptions::new().persist_for(Duration::from_secs(60)),
+        )
+        .await
+        .unwrap();
+    let mut expected = vec![3, 1, 1, 19, 5, 22, 0];
+    expected.extend_from_slice(b"12realtime:room:lobbyframe");
+    expected.extend_from_slice(br#"{"persist":{"ttl":60}}"#);
+    expected.extend_from_slice(&[0xDE, 0xAD]);
+    assert_eq!(read_binary(&mut socket).await, expected);
+}
+
+#[tokio::test]
+async fn refuses_to_store_raw_bytes_on_a_public_channel() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let error = channel
+        .broadcast_bytes_with("frame", vec![1], BroadcastOptions::new().persist())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (error.kind(), error.to_string()),
+        (
+            ErrorKind::InvalidRequest,
+            "only a private channel can store a broadcast message; set `private` on the channel configuration".to_owned()
+        )
+    );
+}
+
+#[tokio::test]
 async fn refuses_a_payload_that_is_not_an_object_before_the_storing_on_a_public_channel() {
     let server = Server::start().await;
     let client = client(&server);
