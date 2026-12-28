@@ -87,10 +87,10 @@ pub(crate) fn rest_url(url: &str) -> Result<Url> {
 
 /// The REST URL of a broadcast of `event` on `topic`, as supabase-swift's
 /// `broadcastURL`: `<url>/api/broadcast/<topic>/events/<event>`, with the
-/// query of `url` kept, and `private=true` after it for a `private` channel.
-/// (URL rules drop a topic or an event of `.` or `..`, even percent-encoded,
-/// as in postgrest-rs.)
-pub(crate) fn broadcast_url(url: &Url, topic: &str, event: &str, private: bool) -> Url {
+/// query of `url` kept, and the pairs of `query`, such as `private=true`,
+/// after it in order. (URL rules drop a topic or an event of `.` or `..`,
+/// even percent-encoded, as in postgrest-rs.)
+pub(crate) fn broadcast_url(url: &Url, topic: &str, event: &str, query: &[(&str, String)]) -> Url {
     let mut broadcast = url.clone();
     let path = format!(
         "{}/api/broadcast/{}/events/{}",
@@ -99,8 +99,8 @@ pub(crate) fn broadcast_url(url: &Url, topic: &str, event: &str, private: bool) 
         utf8_percent_encode(event, PATH_SEGMENT),
     );
     broadcast.set_path(&path);
-    if private {
-        broadcast.query_pairs_mut().append_pair("private", "true");
+    if !query.is_empty() {
+        broadcast.query_pairs_mut().extend_pairs(query);
     }
     broadcast
 }
@@ -182,7 +182,7 @@ mod tests {
     fn builds_the_broadcast_url_of_an_event() {
         let url = rest_url("https://abc.supabase.co/realtime/v1").unwrap();
         assert_eq!(
-            broadcast_url(&url, "room:lobby", "cursor", false).as_str(),
+            broadcast_url(&url, "room:lobby", "cursor", &[]).as_str(),
             "https://abc.supabase.co/realtime/v1/api/broadcast/room%3Alobby/events/cursor"
         );
     }
@@ -191,7 +191,7 @@ mod tests {
     fn encodes_a_slash_of_the_topic_or_the_event_as_part_of_its_segment() {
         let url = rest_url("http://127.0.0.1:54321/realtime/v1/").unwrap();
         assert_eq!(
-            broadcast_url(&url, "a/b c", "x/y", false).as_str(),
+            broadcast_url(&url, "a/b c", "x/y", &[]).as_str(),
             "http://127.0.0.1:54321/realtime/v1/api/broadcast/a%2Fb%20c/events/x%2Fy"
         );
     }
@@ -200,8 +200,17 @@ mod tests {
     fn asks_for_a_private_channel_after_the_query_of_the_realtime_url() {
         let url = rest_url("https://abc.supabase.co/realtime/v1?log=1").unwrap();
         assert_eq!(
-            broadcast_url(&url, "room", "e", true).as_str(),
+            broadcast_url(&url, "room", "e", &[("private", "true".to_owned())]).as_str(),
             "https://abc.supabase.co/realtime/v1/api/broadcast/room/events/e?log=1&private=true"
+        );
+    }
+
+    #[test]
+    fn escapes_the_brackets_of_a_query_key() {
+        let url = rest_url("https://abc.supabase.co/realtime/v1").unwrap();
+        assert_eq!(
+            broadcast_url(&url, "room", "e", &[("persist[ttl]", "60".to_owned())]).as_str(),
+            "https://abc.supabase.co/realtime/v1/api/broadcast/room/events/e?persist%5Bttl%5D=60"
         );
     }
 
@@ -209,7 +218,7 @@ mod tests {
     fn keeps_the_query_of_the_realtime_url_in_the_broadcast_url() {
         let url = rest_url("https://abc.supabase.co/realtime/v1?region=eu").unwrap();
         assert_eq!(
-            broadcast_url(&url, "room", "e", false).as_str(),
+            broadcast_url(&url, "room", "e", &[]).as_str(),
             "https://abc.supabase.co/realtime/v1/api/broadcast/room/events/e?region=eu"
         );
     }

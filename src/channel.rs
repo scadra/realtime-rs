@@ -399,9 +399,37 @@ impl RealtimeChannel {
         E: AsRef<str>,
         T: Serialize + ?Sized,
     {
+        self.http_send_with(event, payload, BroadcastOptions::new())
+            .await
+    }
+
+    /// Sends a broadcast of `event` with `payload` over HTTP, as
+    /// [`RealtimeChannel::http_send`], with `options`: with
+    /// [`BroadcastOptions::persist`], the request asks the server to store
+    /// the message, in the query as `persist=true` or `persist[ttl]=3600`,
+    /// never in the body.
+    ///
+    /// Fails as [`RealtimeChannel::http_send`], and also with
+    /// [`ErrorKind::InvalidRequest`](crate::ErrorKind::InvalidRequest),
+    /// before anything is sent, when `options` ask to store the message on
+    /// a channel that is not
+    /// [private](crate::RealtimeChannelConfiguration::private). A ttl the
+    /// server does not allow fails with
+    /// [`ErrorKind::Server`](crate::ErrorKind::Server) and the server's
+    /// message.
+    pub async fn http_send_with<E, T>(
+        &self,
+        event: E,
+        payload: &T,
+        options: BroadcastOptions,
+    ) -> Result<()>
+    where
+        E: AsRef<str>,
+        T: Serialize + ?Sized,
+    {
         let body = serde_json::to_vec(payload)
             .map_err(|error| RealtimeError::payload_not_json().with_source(error))?;
-        self.http_post(event.as_ref(), body, "application/json")
+        self.http_post(event.as_ref(), body, "application/json", &options)
             .await
     }
 
@@ -416,18 +444,54 @@ impl RealtimeChannel {
         E: AsRef<str>,
         D: Into<Vec<u8>>,
     {
-        self.http_post(event.as_ref(), data.into(), "application/octet-stream")
+        self.http_send_bytes_with(event, data, BroadcastOptions::new())
             .await
     }
 
+    /// Sends a broadcast of `event` with the raw bytes `data` over HTTP, as
+    /// [`RealtimeChannel::http_send_bytes`], with `options`, which work and
+    /// fail as those of [`RealtimeChannel::http_send_with`].
+    pub async fn http_send_bytes_with<E, D>(
+        &self,
+        event: E,
+        data: D,
+        options: BroadcastOptions,
+    ) -> Result<()>
+    where
+        E: AsRef<str>,
+        D: Into<Vec<u8>>,
+    {
+        self.http_post(
+            event.as_ref(),
+            data.into(),
+            "application/octet-stream",
+            &options,
+        )
+        .await
+    }
+
     /// Posts `body` as a broadcast of `event` on the REST endpoint of the
-    /// topic, with the content type `content_type`.
+    /// topic, with the content type `content_type` and `options`. Options
+    /// that store the message on a channel that is not private fail first,
+    /// as supabase-swift's `httpSend`.
     async fn http_post(
         &self,
         event: &str,
         body: Vec<u8>,
         content_type: &'static str,
+        options: &BroadcastOptions,
     ) -> Result<()> {
+        let private = self.inner.configuration.private;
+        if options.persists() && !private {
+            return Err(RealtimeError::persist_on_a_public_channel());
+        }
+        // The query asks for a private channel first, then for storing, as
+        // supabase-swift's `broadcastURL`.
+        let query: Vec<_> = private
+            .then(|| ("private", "true".to_owned()))
+            .into_iter()
+            .chain(options.query_pair())
+            .collect();
         let client = self
             .inner
             .client
@@ -445,7 +509,7 @@ impl RealtimeChannel {
                 .send(
                     self.topic(),
                     event,
-                    self.inner.configuration.private,
+                    &query,
                     body,
                     content_type,
                     token.as_ref(),

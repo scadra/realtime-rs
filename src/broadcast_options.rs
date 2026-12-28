@@ -1,5 +1,5 @@
 //! The options of one broadcast, as the `persist` argument of
-//! supabase-swift's `broadcast`.
+//! supabase-swift's `broadcast` and `httpSend`.
 
 use std::time::Duration;
 
@@ -9,7 +9,11 @@ use serde_json::{Map, Value, json};
 /// [`RealtimeChannel::broadcast_with`](crate::RealtimeChannel::broadcast_with)
 /// and
 /// [`RealtimeChannel::broadcast_bytes_with`](crate::RealtimeChannel::broadcast_bytes_with)
-/// take. Every option is off by default.
+/// take over the socket, and
+/// [`RealtimeChannel::http_send_with`](crate::RealtimeChannel::http_send_with)
+/// and
+/// [`RealtimeChannel::http_send_bytes_with`](crate::RealtimeChannel::http_send_bytes_with)
+/// over HTTP. Every option is off by default.
 ///
 /// # Example
 ///
@@ -72,8 +76,8 @@ impl BroadcastOptions {
     /// learns whether the server stored the message. On a channel that is not
     /// private, the broadcast fails with
     /// [`ErrorKind::InvalidRequest`](crate::ErrorKind::InvalidRequest) and
-    /// nothing is sent, since the server would ignore the request and still
-    /// acknowledge the message.
+    /// nothing is sent, as in supabase-swift: over the socket the server
+    /// would ignore the request and still acknowledge the message.
     pub fn persist(mut self) -> Self {
         self.persist = Some(Persist::MaxRetention);
         self
@@ -94,6 +98,15 @@ impl BroadcastOptions {
     /// Whether the options ask the server to store the message.
     pub(crate) fn persists(&self) -> bool {
         self.persist.is_some()
+    }
+
+    /// The query pair of a broadcast over HTTP: `persist=true` or
+    /// `persist[ttl]=3600` when the message is stored, `None` otherwise.
+    pub(crate) fn query_pair(&self) -> Option<(&'static str, String)> {
+        match self.persist? {
+            Persist::MaxRetention => Some(("persist", "true".to_owned())),
+            Persist::For(ttl) => Some(("persist[ttl]", ttl_seconds(ttl).to_string())),
+        }
     }
 
     /// The frame metadata of a broadcast over the socket: `{"persist": true}`
@@ -136,6 +149,29 @@ mod tests {
     /// The frame metadata of `options`, as a JSON value.
     fn metadata(options: BroadcastOptions) -> Option<Value> {
         options.frame_metadata().map(Value::Object)
+    }
+
+    #[test]
+    fn asks_for_no_query_pair_by_default() {
+        assert_eq!(BroadcastOptions::new().query_pair(), None);
+    }
+
+    #[test]
+    fn asks_for_the_maximum_retention_in_the_query() {
+        assert_eq!(
+            BroadcastOptions::new().persist().query_pair(),
+            Some(("persist", "true".to_owned()))
+        );
+    }
+
+    #[test]
+    fn asks_for_a_ttl_rounded_up_in_the_query() {
+        assert_eq!(
+            BroadcastOptions::new()
+                .persist_for(Duration::from_millis(1500))
+                .query_pair(),
+            Some(("persist[ttl]", "2".to_owned()))
+        );
     }
 
     #[test]

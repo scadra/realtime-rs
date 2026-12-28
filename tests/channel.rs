@@ -1535,3 +1535,87 @@ async fn posts_the_http_broadcast_of_a_private_channel_as_private() {
         "/realtime/v1/api/broadcast/room%3Alobby/events/cursor?private=true"
     );
 }
+
+#[tokio::test]
+async fn asks_the_server_to_store_an_http_broadcast_after_the_private_query() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel_with(
+        "room:lobby",
+        RealtimeChannelConfiguration::new().private(true),
+    );
+    let payload = json!({"x": 1});
+    let (sent, request) = tokio::join!(
+        channel.http_send_with("cursor", &payload, BroadcastOptions::new().persist()),
+        server.answer_http(202, "")
+    );
+    sent.unwrap();
+    assert_eq!(
+        (request.path.as_str(), request.body.as_slice()),
+        (
+            "/realtime/v1/api/broadcast/room%3Alobby/events/cursor?private=true&persist=true",
+            br#"{"x":1}"#.as_slice()
+        )
+    );
+}
+
+#[tokio::test]
+async fn asks_the_server_to_keep_http_bytes_for_a_ttl() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel_with(
+        "room:lobby",
+        RealtimeChannelConfiguration::new().private(true),
+    );
+    let (sent, request) = tokio::join!(
+        channel.http_send_bytes_with(
+            "frame",
+            vec![0xDE, 0xAD],
+            BroadcastOptions::new().persist_for(Duration::from_secs(60)),
+        ),
+        server.answer_http(202, "")
+    );
+    sent.unwrap();
+    assert_eq!(
+        request.path,
+        "/realtime/v1/api/broadcast/room%3Alobby/events/frame?private=true&persist%5Bttl%5D=60"
+    );
+}
+
+#[tokio::test]
+async fn refuses_to_store_an_http_broadcast_on_a_public_channel_and_sends_nothing() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let error = channel
+        .http_send_with("cursor", &json!({}), BroadcastOptions::new().persist())
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidRequest);
+    assert!(!server.is_reached_within(Duration::from_millis(200)).await);
+}
+
+#[tokio::test]
+async fn refuses_to_store_http_bytes_on_a_public_channel() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let error = channel
+        .http_send_bytes_with("frame", vec![1], BroadcastOptions::new().persist())
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidRequest);
+}
+
+#[tokio::test]
+async fn refuses_to_store_an_http_broadcast_on_a_public_channel_before_seeing_it_removed() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    client.remove_channel(&channel).await;
+    let error = channel
+        .http_send_with("cursor", &json!({}), BroadcastOptions::new().persist())
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidRequest);
+}
