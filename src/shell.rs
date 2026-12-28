@@ -13,6 +13,7 @@ use futures_util::{
     StreamExt,
     future::{AbortHandle, abortable},
 };
+use serde_json::{Map, Value};
 use tokio::sync::{self, mpsc, oneshot};
 
 use crate::{
@@ -137,6 +138,8 @@ pub(crate) enum Input {
         event: String,
         /// The payload.
         payload: FramePayload,
+        /// The frame metadata. `None` sends none.
+        metadata: Option<Map<String, Value>>,
         /// The caller.
         waiter: WaiterId,
         /// Where the outcome goes.
@@ -396,6 +399,7 @@ impl Shell {
                 channel,
                 event,
                 payload,
+                metadata,
                 waiter,
                 reply,
             } => {
@@ -404,6 +408,7 @@ impl Shell {
                     channel,
                     event,
                     payload,
+                    metadata,
                     waiter,
                 });
             }
@@ -500,7 +505,15 @@ impl Shell {
                 topic,
                 event,
                 payload,
-            } => self.send_broadcast(&join_ref, &ref_, &topic, &event, &payload),
+                metadata,
+            } => self.send_broadcast(
+                &join_ref,
+                &ref_,
+                &topic,
+                &event,
+                &payload,
+                metadata.as_ref(),
+            ),
             Effect::Schedule(id, after) => self.schedule(id, after),
             Effect::Cancel(id) => {
                 if let Some((_, timer)) = self.timers.remove(&id) {
@@ -548,12 +561,13 @@ impl Shell {
         topic: &str,
         event: &str,
         payload: &FramePayload,
+        metadata: Option<&Map<String, Value>>,
     ) {
         let Some(writer) = &self.writer else {
             tracing::debug!("Dropping broadcast '{event}' on '{topic}': no socket");
             return;
         };
-        match protocol::encode_broadcast_push(join_ref, ref_, topic, event, payload) {
+        match protocol::encode_broadcast_push(join_ref, ref_, topic, event, payload, metadata) {
             Ok(frame) => {
                 let _ = writer.queue.send(WebSocketFrame::Binary(frame));
             }

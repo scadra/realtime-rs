@@ -22,6 +22,8 @@ use std::{
     time::Duration,
 };
 
+use serde_json::{Map, Value};
+
 use crate::{
     BroadcastMessage, HeartbeatEvent, RealtimeChannelConfiguration, RealtimeChannelStatus,
     RealtimeClientStatus, RealtimeError,
@@ -181,6 +183,9 @@ pub(crate) enum Event {
         event: String,
         /// The payload.
         payload: FramePayload,
+        /// The frame metadata, such as `{"persist": true}`. `None` sends
+        /// none.
+        metadata: Option<Map<String, Value>>,
         /// The caller, which resumes once the frame is queued, or fails.
         waiter: WaiterId,
     },
@@ -292,6 +297,9 @@ pub(crate) enum Effect {
         event: String,
         /// The payload.
         payload: FramePayload,
+        /// The frame metadata, such as `{"persist": true}`. `None` sends
+        /// none.
+        metadata: Option<Map<String, Value>>,
     },
     /// Hands `Delivery` to the streams of a channel.
     Deliver(ChannelId, Delivery),
@@ -697,8 +705,9 @@ impl Machine {
                 channel,
                 event,
                 payload,
+                metadata,
                 waiter,
-            } => self.broadcast(channel, event, payload, waiter),
+            } => self.broadcast(channel, event, payload, metadata, waiter),
             Event::Subscribe {
                 channel,
                 topic,

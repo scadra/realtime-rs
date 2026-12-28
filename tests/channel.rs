@@ -12,7 +12,7 @@ use common::{Server, ServerSocket, WAIT, read_binary, read_close, read_text};
 use futures_util::SinkExt;
 use serde_json::{Value, json};
 use supabase_realtime::{
-    BroadcastEvent, BroadcastPayload, ErrorKind, RealtimeChannelConfiguration,
+    BroadcastEvent, BroadcastOptions, BroadcastPayload, ErrorKind, RealtimeChannelConfiguration,
     RealtimeChannelStatus, RealtimeClient, RealtimeClientStatus,
 };
 use tokio::time::timeout;
@@ -785,6 +785,31 @@ async fn sends_a_broadcast_as_a_binary_frame() {
     channel.broadcast("cursor", &json!({"x": 1})).await.unwrap();
     let mut expected = vec![3, 1, 1, 19, 6, 0, 1];
     expected.extend_from_slice(b"12realtime:room:lobbycursor");
+    expected.extend_from_slice(br#"{"x":1}"#);
+    assert_eq!(read_binary(&mut socket).await, expected);
+}
+
+#[tokio::test]
+async fn sends_the_persist_metadata_of_a_broadcast_to_store() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel_with(
+        "room:lobby",
+        RealtimeChannelConfiguration::new().private(true),
+    );
+    let (subscribed, mut socket) = tokio::join!(channel.subscribe(), accept_and_confirm(&server));
+    subscribed.unwrap();
+    channel
+        .broadcast_with(
+            "cursor",
+            &json!({"x": 1}),
+            BroadcastOptions::new().persist(),
+        )
+        .await
+        .unwrap();
+    let mut expected = vec![3, 1, 1, 19, 6, 16, 1];
+    expected.extend_from_slice(b"12realtime:room:lobbycursor");
+    expected.extend_from_slice(br#"{"persist":true}"#);
     expected.extend_from_slice(br#"{"x":1}"#);
     assert_eq!(read_binary(&mut socket).await, expected);
 }

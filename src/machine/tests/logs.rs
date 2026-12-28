@@ -225,6 +225,7 @@ fn logs_a_broadcast_on_a_channel_that_is_not_subscribed() {
             channel: CHANNEL,
             event: "cursor".to_owned(),
             payload: crate::protocol::FramePayload::Json(serde_json::Map::new()),
+            metadata: None,
             waiter: WaiterId(3),
         })
     });

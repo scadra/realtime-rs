@@ -1,6 +1,8 @@
 //! What a subscribed channel sends, as supabase-swift's
 //! `RealtimeCore+Push.swift`.
 
+use serde_json::{Map, Value};
+
 use super::{ChannelId, Effect, Machine, Outcome, Phase, TimerId, WaiterId, inbound};
 use crate::{
     RealtimeError,
@@ -8,11 +10,12 @@ use crate::{
 };
 
 impl Machine {
-    /// Sends a broadcast on `channel` as a binary frame. The waiter returns
-    /// once the frame is queued, or, when the channel acknowledges
-    /// broadcasts, once the server replies, within the request timeout.
-    /// Only a subscribed channel on an open socket sends; otherwise the
-    /// waiter fails, and nothing is kept to send later.
+    /// Sends a broadcast on `channel` as a binary frame, with `metadata`
+    /// when there is some. The waiter returns once the frame is queued, or,
+    /// when the channel acknowledges broadcasts, once the server replies,
+    /// within the request timeout. Only a subscribed channel on an open
+    /// socket sends; otherwise the waiter fails, and nothing is kept to send
+    /// later.
     /// On a subscribed channel, an event or wire topic over 255 bytes fails
     /// the waiter as an invalid request, and nothing is sent.
     pub(super) fn broadcast(
@@ -20,6 +23,7 @@ impl Machine {
         channel: ChannelId,
         event: String,
         payload: FramePayload,
+        metadata: Option<Map<String, Value>>,
         waiter: WaiterId,
     ) -> Vec<Effect> {
         let Some((join_ref, topic)) = self.subscribed_join_ref(channel) else {
@@ -45,6 +49,7 @@ impl Machine {
             topic,
             event,
             payload,
+            metadata,
         };
         let Some(record) = self
             .channels

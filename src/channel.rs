@@ -12,12 +12,12 @@ use std::{
 use futures_core::Stream;
 use futures_util::future::{self, Either};
 use serde::{Serialize, de::DeserializeOwned};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{
-    BroadcastEvent, BroadcastMessage, RealtimeChannelConfiguration, RealtimeChannelStatus,
-    RealtimeError, Result, TypedBroadcastMessage,
+    BroadcastEvent, BroadcastMessage, BroadcastOptions, RealtimeChannelConfiguration,
+    RealtimeChannelStatus, RealtimeError, Result, TypedBroadcastMessage,
     broadcast::checked_event,
     client::{Inner, JOIN_TIMEOUT, wait},
     machine::{ChannelId, Outcome, WaiterId},
@@ -217,13 +217,35 @@ impl RealtimeChannel {
     where
         T: Serialize + ?Sized,
     {
+        self.broadcast_with(event, payload, BroadcastOptions::new())
+            .await
+    }
+
+    /// Sends `payload` as the broadcast `event`, as
+    /// [`RealtimeChannel::broadcast`], with `options`: with
+    /// [`BroadcastOptions::persist`], the server also stores the message.
+    ///
+    /// Returns and fails as [`RealtimeChannel::broadcast`].
+    pub async fn broadcast_with<T>(
+        &self,
+        event: impl Into<String>,
+        payload: &T,
+        options: BroadcastOptions,
+    ) -> Result<()>
+    where
+        T: Serialize + ?Sized,
+    {
         let object = match serde_json::to_value(payload) {
             Ok(Value::Object(object)) => object,
             Ok(_) => return Err(RealtimeError::not_a_json_object()),
             Err(error) => return Err(RealtimeError::not_a_json_object().with_source(error)),
         };
-        self.send_broadcast(event.into(), FramePayload::Json(object))
-            .await
+        self.send_broadcast(
+            event.into(),
+            FramePayload::Json(object),
+            options.frame_metadata(),
+        )
+        .await
     }
 
     /// Sends `data` to the channel's subscribers as the broadcast `event`,
@@ -254,7 +276,7 @@ impl RealtimeChannel {
         event: impl Into<String>,
         data: impl Into<Vec<u8>>,
     ) -> Result<()> {
-        self.send_broadcast(event.into(), FramePayload::Binary(data.into()))
+        self.send_broadcast(event.into(), FramePayload::Binary(data.into()), None)
             .await
     }
 
@@ -270,15 +292,21 @@ impl RealtimeChannel {
         self.broadcast(checked_event::<T>(), message).await
     }
 
-    /// Sends the broadcast `event` with `payload`, and waits until the frame
-    /// is queued, or acknowledged on a channel that asks for it, or the call
-    /// fails.
-    async fn send_broadcast(&self, event: String, payload: FramePayload) -> Result<()> {
+    /// Sends the broadcast `event` with `payload` and the frame `metadata`,
+    /// and waits until the frame is queued, or acknowledged on a channel
+    /// that asks for it, or the call fails.
+    async fn send_broadcast(
+        &self,
+        event: String,
+        payload: FramePayload,
+        metadata: Option<Map<String, Value>>,
+    ) -> Result<()> {
         let outcome = self
             .wait_for(|waiter, reply| Input::Broadcast {
                 channel: self.inner.id,
                 event,
                 payload,
+                metadata,
                 waiter,
                 reply,
             })

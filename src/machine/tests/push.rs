@@ -25,6 +25,7 @@ fn broadcast_of(event: &str, channel: ChannelId, waiter: WaiterId) -> Event {
         channel,
         event: event.to_owned(),
         payload: FramePayload::Json(Map::new()),
+        metadata: None,
         waiter,
     }
 }
@@ -38,6 +39,7 @@ fn send(ref_: &str) -> Effect {
         topic: WIRE_TOPIC.to_owned(),
         event: "cursor".to_owned(),
         payload: FramePayload::Json(Map::new()),
+        metadata: None,
     }
 }
 
@@ -110,6 +112,7 @@ fn sends_a_broadcast_whose_event_is_255_bytes() {
                 topic: WIRE_TOPIC.to_owned(),
                 event,
                 payload: FramePayload::Json(Map::new()),
+                metadata: None,
             },
             Effect::Resume(WaiterId(3), Outcome::Success),
         ]
@@ -188,6 +191,7 @@ fn sends_a_broadcast_on_a_wire_topic_of_255_bytes() {
                 topic: format!("realtime:{topic}"),
                 event: "cursor".to_owned(),
                 payload: FramePayload::Json(Map::new()),
+                metadata: None,
             },
             Effect::Resume(WaiterId(3), Outcome::Success),
         ]
@@ -207,6 +211,32 @@ fn fails_a_broadcast_on_a_wire_topic_over_255_bytes_and_sends_nothing() {
 }
 
 #[test]
+fn sends_the_metadata_of_a_broadcast_in_its_frame() {
+    let mut harness = Harness::subscribed(SocketId(1));
+    let metadata = Some(Map::from_iter([("persist".to_owned(), Value::Bool(true))]));
+    assert_eq!(
+        harness.handle(Event::Broadcast {
+            channel: CHANNEL,
+            event: "cursor".to_owned(),
+            payload: FramePayload::Json(Map::new()),
+            metadata: metadata.clone(),
+            waiter: WaiterId(3),
+        }),
+        [
+            Effect::SendBroadcast {
+                join_ref: "1".to_owned(),
+                ref_: "2".to_owned(),
+                topic: WIRE_TOPIC.to_owned(),
+                event: "cursor".to_owned(),
+                payload: FramePayload::Json(Map::new()),
+                metadata,
+            },
+            Effect::Resume(WaiterId(3), Outcome::Success),
+        ]
+    );
+}
+
+#[test]
 fn sends_a_broadcast_of_raw_bytes() {
     let mut harness = Harness::subscribed(SocketId(1));
     assert_eq!(
@@ -214,6 +244,7 @@ fn sends_a_broadcast_of_raw_bytes() {
             channel: CHANNEL,
             event: "frame".to_owned(),
             payload: FramePayload::Binary(vec![1, 2]),
+            metadata: None,
             waiter: WaiterId(3),
         }),
         [
@@ -223,6 +254,7 @@ fn sends_a_broadcast_of_raw_bytes() {
                 topic: WIRE_TOPIC.to_owned(),
                 event: "frame".to_owned(),
                 payload: FramePayload::Binary(vec![1, 2]),
+                metadata: None,
             },
             Effect::Resume(WaiterId(3), Outcome::Success),
         ]

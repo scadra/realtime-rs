@@ -5,8 +5,8 @@
 use std::future::Future;
 
 use supabase_realtime::{
-    BroadcastMessage, BroadcastPayload, Broadcasts, ChannelStatusChanges, ErrorKind,
-    HeartbeatEvent, Heartbeats, RealtimeChannel, RealtimeChannelConfiguration,
+    BroadcastMessage, BroadcastOptions, BroadcastPayload, Broadcasts, ChannelStatusChanges,
+    ErrorKind, HeartbeatEvent, Heartbeats, RealtimeChannel, RealtimeChannelConfiguration,
     RealtimeChannelStatus, RealtimeClient, RealtimeClientBuilder, RealtimeClientStatus,
     RealtimeError, RealtimeServerLogLevel, StatusChanges, TypedBroadcastMessage, TypedBroadcasts,
     WebSocketConnection, WebSocketEvent, WebSocketFrame,
@@ -48,6 +48,7 @@ fn the_public_types_are_send_and_sync() {
     send_sync::<RealtimeServerLogLevel>();
     send_sync::<StatusChanges>();
     send_sync::<RealtimeChannelConfiguration>();
+    send_sync::<BroadcastOptions>();
     // A type that is neither `Send` nor `Sync` as the event type.
     send_sync::<TypedBroadcastMessage<std::rc::Rc<()>>>();
     send_sync::<TypedBroadcasts<std::rc::Rc<()>>>();
