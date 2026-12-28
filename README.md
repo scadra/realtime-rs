@@ -3,15 +3,15 @@
 A Rust client for [Supabase Realtime]: broadcast, presence and Postgres
 changes over a WebSocket, on native targets and on `wasm32-unknown-unknown`.
 
-> **Status:** early development. The client connects, keeps the connection
-> alive with heartbeats, reconnects, disconnects and reports its status, on
-> native targets and in JavaScript hosts. A channel subscribes, rejoins,
-> unsubscribes and is removed, with an access token that the app sets or a
+> **Status:** early development. The client connects, keeps the connection alive
+> with heartbeats, reconnects, disconnects and reports its status, on native
+> targets and in JavaScript hosts. A channel subscribes, rejoins, unsubscribes
+> and is removed, public or private, with an access token that the app sets or a
 > callback refreshes. It sends and receives broadcasts, as JSON or raw bytes,
 > typed by event or not, and on request receives its own broadcasts and waits
 > for the server to acknowledge each broadcast it sends. It also sends
-> broadcasts over HTTP, with no socket; presence and Postgres changes come
-> next. Do not use it in production.
+> broadcasts over HTTP, with no socket; presence and Postgres changes come next.
+> Do not use it in production.
 
 ## Example
 

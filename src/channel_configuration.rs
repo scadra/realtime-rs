@@ -14,7 +14,9 @@
 /// let client = RealtimeClient::new("https://abc.supabase.co/realtime/v1", "anon-key")?;
 /// let channel = client.channel_with(
 ///     "room:lobby",
-///     RealtimeChannelConfiguration::new().receives_own_broadcasts(true),
+///     RealtimeChannelConfiguration::new()
+///         .receives_own_broadcasts(true)
+///         .private(true),
 /// );
 /// channel.subscribe().await?;
 /// # Ok(())
