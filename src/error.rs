@@ -353,6 +353,21 @@ impl RealtimeError {
         }
     }
 
+    /// The error of a join whose `ok` reply has a `postgres_changes` that is
+    /// not a list, as supabase-swift's `unreadableJoinReply`. Its cause is a
+    /// fixed text, since a value that is not a list is the only failure;
+    /// supabase-swift appends the text of its `DecodingError`.
+    pub(crate) fn unreadable_join_reply() -> Self {
+        RealtimeError {
+            retry_override: Some(false),
+            ..RealtimeError::new(
+                ErrorKind::Server,
+                "the server's join reply has `postgres_changes` the client cannot read: \
+                 expected a list",
+            )
+        }
+    }
+
     /// The error of a subscribe whose client is gone.
     pub(crate) fn client_released() -> Self {
         RealtimeError {

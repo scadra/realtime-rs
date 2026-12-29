@@ -297,3 +297,60 @@ fn drops_a_change_without_a_readable_commit_timestamp() {
     .map(|payload| harness.handle(server_message(None, None, "postgres_changes", payload)));
     assert_eq!(frames, [vec![], vec![]]);
 }
+
+/// A machine whose channel sent the join `"1"` with the inserts on `todos`.
+fn joining_with_todo_inserts() -> Harness {
+    let mut harness = Harness::connected(SocketId(1));
+    harness.handle(subscribe_with(WaiterId(2), vec![todo_inserts()]));
+    harness
+}
+
+#[test]
+fn fails_the_join_whose_echo_is_not_a_list() {
+    let replies = [json!("not a list"), Value::Null, json!({"id": 7})].map(|echoed| {
+        let mut harness = joining_with_todo_inserts();
+        harness.handle(reply("1", "ok", json!({"postgres_changes": echoed})))
+    });
+    let error = RealtimeError::unreadable_join_reply();
+    let failed = vec![
+        Effect::Resume(WaiterId(2), Outcome::Failure(error.clone())),
+        channel_status(RealtimeChannelStatus::Failed(error)),
+        cancel_join_timeout("1"),
+    ];
+    assert_eq!(replies, [failed.clone(), failed.clone(), failed]);
+}
+
+#[test]
+fn fails_a_late_join_reply_whose_echo_is_not_a_list() {
+    let mut harness = joining_with_todo_inserts();
+    harness.handle(Event::TimerFired(join_timeout("1")));
+    let error = RealtimeError::unreadable_join_reply();
+    assert_eq!(
+        harness.handle(reply("1", "ok", json!({"postgres_changes": "not a list"}))),
+        [
+            Effect::Resume(WaiterId(2), Outcome::Failure(error.clone())),
+            channel_status(RealtimeChannelStatus::Failed(error)),
+            Effect::Cancel(REJOIN),
+        ]
+    );
+}
+
+#[test]
+fn keeps_the_previous_echo_for_a_reply_without_a_list() {
+    let replies = [json!({}), json!("not an object")].map(|response| {
+        let mut harness = subscribed_with(json!([echoed_todo_inserts()]));
+        harness.handle(unsubscribe(WaiterId(3)));
+        harness.handle(server_message(Some("1"), Some("2"), "phx_close", json!({})));
+        harness.handle(subscribe_with(WaiterId(4), vec![todo_inserts()]));
+        harness.handle(reply("3", "ok", response));
+        harness.handle(insert(json!([7])))
+    });
+    let delivered = vec![Effect::Deliver(
+        CHANNEL,
+        Delivery::PostgresChange {
+            change: inserted(),
+            matched: vec![todo_inserts_binding()],
+        },
+    )];
+    assert_eq!(replies, [delivered.clone(), delivered]);
+}

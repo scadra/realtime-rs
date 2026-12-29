@@ -261,14 +261,15 @@ impl Machine {
                 let attempt = *attempt;
                 self.receive_reply(message, ref_, attempt, channel)
             }
-            Phase::WaitingToRetry { .. }
+            Phase::WaitingToRetry { attempt, .. }
                 if record.timed_out_join_ref.as_deref() == Some(ref_) && status == Some("ok") =>
             {
+                let attempt = *attempt;
                 tracing::debug!(
                     "Late join reply for channel '{}' during the rejoin backoff",
                     super::topic(&record.wire_topic)
                 );
-                let mut effects = self.accept_join(channel, ref_, message);
+                let mut effects = self.accept_join(channel, ref_, attempt, message);
                 effects.push(Effect::Cancel(TimerId::Rejoin { channel }));
                 effects
             }
@@ -286,7 +287,7 @@ impl Machine {
         channel: ChannelId,
     ) -> Vec<Effect> {
         let mut effects = match inbound::reply_status(message) {
-            Some("ok") => self.accept_join(channel, ref_, message),
+            Some("ok") => self.accept_join(channel, ref_, attempt, message),
             Some("error") => {
                 tracing::debug!(
                     "Server refused the join for channel '{}' (ref: {ref_})",
@@ -345,14 +346,25 @@ impl Machine {
         self.send_join(channel, attempt + 1)
     }
 
-    /// Applies an `ok` to the join `ref_` of `channel`, as supabase-swift's
-    /// `joinAccepted`: keeps the bindings the server echoed in `message`,
-    /// then confirms the join.
-    fn accept_join(&mut self, channel: ChannelId, ref_: &str, message: &Message) -> Vec<Effect> {
-        if let (Some(record), Some(changes)) =
-            (self.channels.get_mut(&channel), server_changes(message))
-        {
-            record.server_changes = changes;
+    /// Applies an `ok` to the join attempt `attempt` with `ref_` of
+    /// `channel`, as supabase-swift's `joinAccepted`: keeps the bindings the
+    /// server echoed in `message`, then confirms the join. A reply whose
+    /// `postgres_changes` is not a list fails the attempt.
+    fn accept_join(
+        &mut self,
+        channel: ChannelId,
+        ref_: &str,
+        attempt: u32,
+        message: &Message,
+    ) -> Vec<Effect> {
+        match server_changes(message) {
+            Ok(Some(changes)) => {
+                if let Some(record) = self.channels.get_mut(&channel) {
+                    record.server_changes = changes;
+                }
+            }
+            Ok(None) => {}
+            Err(error) => return self.join_attempt_failed(channel, attempt, error),
         }
         self.confirm_join(channel, ref_)
     }
@@ -488,18 +500,24 @@ impl Machine {
 }
 
 /// The bindings the server echoed in the join reply `message`, with their
-/// ids, or `None` when it echoed no list. An entry that does not decode is
-/// skipped.
-fn server_changes(message: &Message) -> Option<Vec<ServerPostgresBinding>> {
-    let entries = message
+/// ids, as supabase-swift's `serverChanges(in:)`: `None` when the reply has
+/// no `postgres_changes`. An entry that does not decode is skipped; a
+/// `postgres_changes` that is not a list fails.
+fn server_changes(message: &Message) -> Result<Option<Vec<ServerPostgresBinding>>, RealtimeError> {
+    let Some(echoed) = message
         .payload
-        .get("response")?
-        .get("postgres_changes")?
-        .as_array()?;
-    Some(
-        entries
-            .iter()
-            .filter_map(ServerPostgresBinding::from_reply)
-            .collect(),
-    )
+        .get("response")
+        .and_then(Value::as_object)
+        .and_then(|response| response.get("postgres_changes"))
+    else {
+        return Ok(None);
+    };
+    let entries = echoed
+        .as_array()
+        .ok_or_else(RealtimeError::unreadable_join_reply)?;
+    let bindings: Vec<_> = entries
+        .iter()
+        .filter_map(ServerPostgresBinding::from_reply)
+        .collect();
+    Ok(Some(bindings))
 }

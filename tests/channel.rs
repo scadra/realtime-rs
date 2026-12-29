@@ -1888,3 +1888,26 @@ async fn streams_the_old_record_columns_and_errors_of_a_postgres_change() {
         "{change:?}"
     );
 }
+
+#[tokio::test]
+async fn fails_the_subscribe_whose_join_reply_echoes_no_list() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let _todos = channel.postgres_changes(todo_inserts());
+    let echoed = json!({"postgres_changes": "not a list"});
+    let (subscribed, _socket) = timeout(WAIT, async {
+        tokio::join!(channel.subscribe(), accept_and_echo(&server, echoed))
+    })
+    .await
+    .unwrap();
+    let error = subscribed.unwrap_err();
+    assert_eq!(
+        (error.kind(), error.is_retryable(), error.message()),
+        (
+            ErrorKind::Server,
+            false,
+            "the server's join reply has `postgres_changes` the client cannot read: expected a list"
+        )
+    );
+}
