@@ -198,6 +198,7 @@ fn subscribe_other(waiter: WaiterId) -> Event {
         channel: OTHER,
         topic: TOPIC.to_owned(),
         configuration: RealtimeChannelConfiguration::default(),
+        bindings: Vec::new(),
         waiter,
     }
 }

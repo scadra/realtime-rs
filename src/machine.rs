@@ -25,8 +25,9 @@ use std::{
 use serde_json::{Map, Value};
 
 use crate::{
-    BroadcastMessage, HeartbeatEvent, RealtimeChannelConfiguration, RealtimeChannelStatus,
-    RealtimeClientStatus, RealtimeError,
+    BroadcastMessage, HeartbeatEvent, PostgresChange, PostgresChangesOptions,
+    RealtimeChannelConfiguration, RealtimeChannelStatus, RealtimeClientStatus, RealtimeError,
+    postgres_change::ServerPostgresBinding,
     protocol::{DecodedBroadcast, FramePayload, Message},
 };
 
@@ -198,6 +199,9 @@ pub(crate) enum Event {
         /// Its options, which the record of the channel keeps from its
         /// first subscribe.
         configuration: RealtimeChannelConfiguration,
+        /// The options of its open Postgres changes streams, in the order
+        /// they were opened, which the join sends.
+        bindings: Vec<PostgresChangesOptions>,
         /// The caller, which resumes once the join is confirmed or fails.
         waiter: WaiterId,
     },
@@ -310,6 +314,14 @@ pub(crate) enum Effect {
 pub(crate) enum Delivery {
     /// A broadcast, for the streams of its event.
     Broadcast(BroadcastMessage),
+    /// A Postgres change, for the streams that one of the bindings the
+    /// server matched it to fits.
+    PostgresChange {
+        /// The change.
+        change: PostgresChange,
+        /// The bindings the server echoed whose ids the change names.
+        matched: Vec<ServerPostgresBinding>,
+    },
 }
 
 /// The state of the connection.
@@ -392,6 +404,13 @@ struct ChannelRecord {
     wire_topic: String,
     /// The options the channel joins with.
     configuration: RealtimeChannelConfiguration,
+    /// The options of the Postgres changes streams the last subscribe
+    /// found open, which its joins send, as supabase-swift's
+    /// `JoinSnapshot.bindings`.
+    bindings: Vec<PostgresChangesOptions>,
+    /// The bindings the server echoed in its last join reply, with the ids
+    /// its change frames name.
+    server_changes: Vec<ServerPostgresBinding>,
     phase: Phase,
     /// The ref of the join that timed out while the channel waits to rejoin.
     /// A late `ok` for it still confirms the join.
@@ -423,6 +442,8 @@ impl ChannelRecord {
         ChannelRecord {
             wire_topic: format!("realtime:{topic}"),
             configuration,
+            bindings: Vec::new(),
+            server_changes: Vec::new(),
             phase: Phase::Unsubscribed,
             timed_out_join_ref: None,
             subscribe_waiters: Vec::new(),
@@ -712,8 +733,9 @@ impl Machine {
                 channel,
                 topic,
                 configuration,
+                bindings,
                 waiter,
-            } => self.subscribe(channel, &topic, configuration, waiter),
+            } => self.subscribe(channel, &topic, configuration, bindings, waiter),
             Event::Unsubscribe { channel, waiter } => self.unsubscribe(channel, waiter),
             Event::ChannelCreated(channel) => {
                 self.registered.insert(channel);

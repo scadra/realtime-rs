@@ -1,0 +1,284 @@
+//! The Postgres changes of a channel: the bindings its join sends, those the
+//! server echoes in its reply, and the changes it sends for them.
+
+use super::*;
+use crate::{
+    PostgresChange, PostgresChangeEvent, PostgresChangesOptions, machine::Delivery,
+    postgres_change::ServerPostgresBinding,
+};
+
+// On wasm32 the tests run in Node and in Chrome under wasm-bindgen-test.
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen_test::wasm_bindgen_test as test;
+
+/// The inserts on `public.todos`.
+fn todo_inserts() -> PostgresChangesOptions {
+    PostgresChangesOptions::new()
+        .event(PostgresChangeEvent::Insert)
+        .table("todos")
+}
+
+/// Every event on the row of `public.users` whose id is 1.
+fn user_one() -> PostgresChangesOptions {
+    PostgresChangesOptions::new()
+        .table("users")
+        .filter("id=eq.1")
+}
+
+/// The `subscribe` of `waiter` on the channel under test, with `bindings`.
+fn subscribe_with(waiter: WaiterId, bindings: Vec<PostgresChangesOptions>) -> Event {
+    Event::Subscribe {
+        channel: CHANNEL,
+        topic: TOPIC.to_owned(),
+        configuration: RealtimeChannelConfiguration::default(),
+        bindings,
+        waiter,
+    }
+}
+
+/// The `phx_join` with `ref_` of the channel under test, with the
+/// `postgres_changes` list `entries`.
+fn join_with_bindings(ref_: &str, entries: Value) -> Effect {
+    let Effect::Send(mut message) = join(ref_) else {
+        unreachable!("a join is a send");
+    };
+    message.payload["config"]["postgres_changes"] = entries;
+    Effect::Send(message)
+}
+
+/// The server's echo of the inserts on `todos` with id 7.
+fn echoed_todo_inserts() -> Value {
+    json!({"id": 7, "event": "INSERT", "schema": "public", "table": "todos"})
+}
+
+/// The binding of [`echoed_todo_inserts`].
+fn todo_inserts_binding() -> ServerPostgresBinding {
+    ServerPostgresBinding {
+        id: 7,
+        event: Some("INSERT".to_owned()),
+        schema: "public".to_owned(),
+        table: Some("todos".to_owned()),
+        filter: None,
+    }
+}
+
+/// The `postgres_changes` frame of an insert into `todos` that names `ids`.
+fn insert(ids: Value) -> Event {
+    server_message(
+        None,
+        None,
+        "postgres_changes",
+        json!({
+            "ids": ids,
+            "data": {"type": "INSERT", "schema": "public", "table": "todos", "record": {"id": 1}},
+        }),
+    )
+}
+
+/// The insert of [`insert`] as a change.
+fn inserted() -> PostgresChange {
+    let data = json!({"type": "INSERT", "schema": "public", "table": "todos", "record": {"id": 1}});
+    PostgresChange::from_data(data.as_object().expect("the data is an object"))
+        .expect("the change decodes")
+}
+
+/// A machine whose channel joined with the inserts on `todos` and whose
+/// reply echoed `echoed`.
+fn subscribed_with(echoed: Value) -> Harness {
+    let mut harness = Harness::connected(SocketId(1));
+    harness.handle(subscribe_with(WaiterId(2), vec![todo_inserts()]));
+    assert_eq!(
+        harness.handle(reply("1", "ok", json!({"postgres_changes": echoed}))),
+        [
+            Effect::Resume(WaiterId(2), Outcome::Success),
+            channel_status(RealtimeChannelStatus::Subscribed),
+            cancel_join_timeout("1"),
+        ]
+    );
+    harness
+}
+
+#[test]
+fn sends_the_bindings_in_the_join_in_the_order_they_were_opened() {
+    let mut harness = Harness::connected(SocketId(1));
+    assert_eq!(
+        harness.handle(subscribe_with(
+            WaiterId(2),
+            vec![todo_inserts(), user_one()]
+        )),
+        [
+            channel_status(RealtimeChannelStatus::Subscribing { attempt: 1 }),
+            join_with_bindings(
+                "1",
+                json!([
+                    {"event": "INSERT", "schema": "public", "table": "todos"},
+                    {"event": "*", "schema": "public", "table": "users", "filter": "id=eq.1"},
+                ])
+            ),
+            schedule_join_timeout("1"),
+        ]
+    );
+}
+
+#[test]
+fn sends_the_bindings_of_the_last_subscribe_in_a_rejoin() {
+    let mut harness = Harness::connected(SocketId(1));
+    harness.handle(subscribe_with(WaiterId(2), vec![todo_inserts()]));
+    assert_eq!(
+        harness.handle(subscribe_with(
+            WaiterId(3),
+            vec![todo_inserts(), user_one()]
+        )),
+        []
+    );
+    harness.handle(Event::TimerFired(join_timeout("1")));
+    assert_eq!(
+        harness.handle(Event::TimerFired(REJOIN)),
+        [
+            channel_status(RealtimeChannelStatus::Subscribing { attempt: 2 }),
+            join_with_bindings(
+                "2",
+                json!([
+                    {"event": "INSERT", "schema": "public", "table": "todos"},
+                    {"event": "*", "schema": "public", "table": "users", "filter": "id=eq.1"},
+                ])
+            ),
+            schedule_join_timeout("2"),
+        ]
+    );
+}
+
+#[test]
+fn delivers_a_change_with_the_echoed_bindings_its_ids_name() {
+    let mut harness = subscribed_with(json!([
+        echoed_todo_inserts(),
+        {"id": 8, "event": "*", "schema": "public", "table": "users"},
+    ]));
+    assert_eq!(
+        harness.handle(insert(json!([7]))),
+        [Effect::Deliver(
+            CHANNEL,
+            Delivery::PostgresChange {
+                change: inserted(),
+                matched: vec![todo_inserts_binding()],
+            }
+        )]
+    );
+}
+
+#[test]
+fn reads_only_the_integer_ids_of_a_change() {
+    let mut harness = subscribed_with(json!([
+        echoed_todo_inserts(),
+        {"id": 8, "event": "*", "schema": "public", "table": "users"},
+    ]));
+    assert_eq!(
+        harness.handle(insert(json!(["8", 7]))),
+        [Effect::Deliver(
+            CHANNEL,
+            Delivery::PostgresChange {
+                change: inserted(),
+                matched: vec![todo_inserts_binding()],
+            }
+        )]
+    );
+}
+
+/// The delivery of [`inserted`] with no binding the server matched, which
+/// reaches no stream, as in supabase-swift.
+fn unmatched_insert() -> Effect {
+    Effect::Deliver(
+        CHANNEL,
+        Delivery::PostgresChange {
+            change: inserted(),
+            matched: Vec::new(),
+        },
+    )
+}
+
+#[test]
+fn delivers_a_change_whose_ids_name_no_echoed_binding_with_no_match() {
+    let mut harness = subscribed_with(json!([echoed_todo_inserts()]));
+    assert_eq!(harness.handle(insert(json!([8]))), [unmatched_insert()]);
+}
+
+#[test]
+fn delivers_a_change_without_ids_with_no_match() {
+    let mut harness = subscribed_with(json!([echoed_todo_inserts()]));
+    assert_eq!(harness.handle(insert(Value::Null)), [unmatched_insert()]);
+}
+
+#[test]
+fn replaces_the_echoed_bindings_with_those_of_the_next_join() {
+    let mut harness = subscribed_with(json!([echoed_todo_inserts()]));
+    harness.handle(unsubscribe(WaiterId(3)));
+    harness.handle(server_message(Some("1"), Some("2"), "phx_close", json!({})));
+    harness.handle(subscribe_with(WaiterId(4), vec![user_one()]));
+    harness.handle(reply(
+        "3",
+        "ok",
+        json!({"postgres_changes": [
+            {"id": 8, "event": "*", "schema": "public", "table": "users", "filter": "id=eq.1"},
+        ]}),
+    ));
+    assert_eq!(harness.handle(insert(json!([7]))), [unmatched_insert()]);
+}
+
+#[test]
+fn drops_a_change_that_does_not_decode() {
+    let mut harness = subscribed_with(json!([echoed_todo_inserts()]));
+    let frames = [
+        json!({"ids": [7]}),
+        json!({"ids": [7], "data": "not an object"}),
+        json!({"ids": [7], "data": {"schema": "public", "table": "todos"}}),
+    ]
+    .map(|payload| harness.handle(server_message(None, None, "postgres_changes", payload)));
+    assert_eq!(frames, [vec![], vec![], vec![]]);
+}
+
+#[test]
+fn skips_an_echoed_binding_that_does_not_decode() {
+    let mut harness = subscribed_with(json!([
+        echoed_todo_inserts(),
+        {"id": 8, "event": "INSERT", "schema": 5},
+    ]));
+    assert_eq!(
+        harness.handle(insert(json!([7, 8]))),
+        [Effect::Deliver(
+            CHANNEL,
+            Delivery::PostgresChange {
+                change: inserted(),
+                matched: vec![todo_inserts_binding()],
+            }
+        )]
+    );
+}
+
+#[test]
+fn keeps_the_echoed_bindings_of_a_late_join_reply() {
+    let mut harness = Harness::connected(SocketId(1));
+    harness.handle(subscribe_with(WaiterId(2), vec![todo_inserts()]));
+    harness.handle(Event::TimerFired(join_timeout("1")));
+    assert_eq!(
+        harness.handle(reply(
+            "1",
+            "ok",
+            json!({"postgres_changes": [echoed_todo_inserts()]})
+        )),
+        [
+            Effect::Resume(WaiterId(2), Outcome::Success),
+            channel_status(RealtimeChannelStatus::Subscribed),
+            Effect::Cancel(REJOIN),
+        ]
+    );
+    assert_eq!(
+        harness.handle(insert(json!([7]))),
+        [Effect::Deliver(
+            CHANNEL,
+            Delivery::PostgresChange {
+                change: inserted(),
+                matched: vec![todo_inserts_binding()],
+            }
+        )]
+    );
+}

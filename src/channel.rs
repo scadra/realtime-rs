@@ -16,10 +16,11 @@ use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{
-    BroadcastEvent, BroadcastMessage, BroadcastOptions, RealtimeChannelConfiguration,
-    RealtimeChannelStatus, RealtimeError, Result, TypedBroadcastMessage,
+    BroadcastEvent, BroadcastMessage, BroadcastOptions, PostgresChange, PostgresChangesOptions,
+    RealtimeChannelConfiguration, RealtimeChannelStatus, RealtimeError, Result,
+    TypedBroadcastMessage,
     broadcast::checked_event,
-    client::{Inner, JOIN_TIMEOUT, wait},
+    client::{Inner, JOIN_TIMEOUT, Registry, wait},
     machine::{ChannelId, Outcome, WaiterId},
     protocol::FramePayload,
     shell::{self, Input},
@@ -161,6 +162,46 @@ impl RealtimeChannel {
             client.registry().listen(self, event.into(), subscriber);
         }
         Broadcasts { messages }
+    }
+
+    /// The changes of Postgres rows that `options` asks for, from the next
+    /// join on. Open the stream before [`RealtimeChannel::subscribe`]: its
+    /// join asks the server for the changes. The stream keeps every change
+    /// until it is read. It ends once the channel is removed or the client
+    /// is gone, and at once on a removed channel.
+    ///
+    /// The server sends the changes of a table in the `supabase_realtime`
+    /// publication, and only the rows the token may read under row level
+    /// security.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # async fn run() -> supabase_realtime::Result<()> {
+    /// use supabase_realtime::{PostgresChangeEvent, PostgresChangesOptions, RealtimeClient};
+    ///
+    /// let client = RealtimeClient::new("https://abc.supabase.co/realtime/v1", "anon-key")?;
+    /// let channel = client.channel("todos");
+    /// let mut inserts = channel.postgres_changes(
+    ///     PostgresChangesOptions::new()
+    ///         .event(PostgresChangeEvent::Insert)
+    ///         .table("todos"),
+    /// );
+    /// channel.subscribe().await?;
+    /// while let Some(change) = inserts.next().await {
+    ///     if let Some(row) = change.record() {
+    ///         println!("{:?}", row.get("title"));
+    ///     }
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn postgres_changes(&self, options: PostgresChangesOptions) -> PostgresChanges {
+        let (subscriber, changes) = mpsc::unbounded_channel();
+        if let Some(client) = self.inner.client.upgrade() {
+            client.registry().listen_postgres(self, options, subscriber);
+        }
+        PostgresChanges { changes }
     }
 
     /// Sends `payload` to the channel's subscribers as the broadcast
@@ -334,7 +375,7 @@ impl RealtimeChannel {
         }
         let metadata = options.frame_metadata();
         let outcome = self
-            .wait_for(|waiter, reply| Input::Broadcast {
+            .wait_for(|_, waiter, reply| Input::Broadcast {
                 channel: self.inner.id,
                 event,
                 payload,
@@ -603,10 +644,11 @@ impl RealtimeChannel {
     /// the client started on its own goes on.
     pub async fn subscribe(&self) -> Result<()> {
         let outcome = self
-            .wait_for(|waiter, reply| Input::Subscribe {
+            .wait_for(|registry, waiter, reply| Input::Subscribe {
                 channel: self.inner.id,
                 topic: self.inner.topic.clone(),
                 configuration: self.inner.configuration.clone(),
+                bindings: registry.bindings(self),
                 waiter,
                 reply,
             })
@@ -631,7 +673,7 @@ impl RealtimeChannel {
     /// removed channel, or once the client is gone, the call returns at
     /// once.
     pub async fn unsubscribe(&self) {
-        self.wait_for(|waiter, reply| Input::Unsubscribe {
+        self.wait_for(|_, waiter, reply| Input::Unsubscribe {
             channel: self.inner.id,
             waiter,
             reply,
@@ -639,25 +681,25 @@ impl RealtimeChannel {
         .await;
     }
 
-    /// Sends the shell the input that `input` makes for a new waiter, and
-    /// waits for its outcome. A removed channel fails with
+    /// Sends the shell the input that `input` makes, from the locked
+    /// registry, for a new waiter, and waits for its outcome. A removed channel fails with
     /// [`ErrorKind::ChannelRemoved`](crate::ErrorKind::ChannelRemoved).
     /// `None` once the client is gone.
     async fn wait_for<F>(&self, input: F) -> Option<Outcome>
     where
-        F: FnOnce(WaiterId, oneshot::Sender<Outcome>) -> Input,
+        F: FnOnce(&mut Registry, WaiterId, oneshot::Sender<Outcome>) -> Input,
     {
         let client = self.inner.client.upgrade()?;
         let waiter = client.next_waiter();
         let (reply, outcome) = oneshot::channel();
         {
-            let registry = client.registry();
+            let mut registry = client.registry();
             if !registry.contains(self) {
                 return Some(Outcome::Failure(RealtimeError::channel_removed()));
             }
             // Sent under the lock, so a removal that comes after the check
             // reaches the shell after this call.
-            let _ = client.inbox.send(input(waiter, reply));
+            let _ = client.inbox.send(input(&mut registry, waiter, reply));
         }
         // The call holds the inbox, not the client: a dropped client still
         // shuts its task down, and the call then ends.
@@ -703,6 +745,29 @@ impl Broadcasts {
     /// client is gone.
     pub async fn next(&mut self) -> Option<BroadcastMessage> {
         self.messages.recv().await
+    }
+}
+
+/// The changes of Postgres rows on a [`RealtimeChannel`], from
+/// [`RealtimeChannel::postgres_changes`].
+#[derive(Debug)]
+pub struct PostgresChanges {
+    changes: mpsc::UnboundedReceiver<PostgresChange>,
+}
+
+impl PostgresChanges {
+    /// The next change, or `None` once the channel is removed or the client
+    /// is gone.
+    pub async fn next(&mut self) -> Option<PostgresChange> {
+        self.changes.recv().await
+    }
+}
+
+impl Stream for PostgresChanges {
+    type Item = PostgresChange;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.changes.poll_recv(cx)
     }
 }
 

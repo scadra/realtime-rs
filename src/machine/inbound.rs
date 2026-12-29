@@ -1,9 +1,11 @@
 //! The messages the server sends, as supabase-swift's
 //! `RealtimeCore+Inbound.swift`.
 
+use serde_json::Value;
+
 use super::{ChannelId, Delivery, Effect, Machine};
 use crate::{
-    BroadcastMessage,
+    BroadcastMessage, PostgresChange,
     protocol::{DecodedBroadcast, Message},
 };
 
@@ -31,9 +33,9 @@ impl Machine {
         }
     }
 
-    /// Routes a frame to the live channel of its topic: a broadcast goes to
-    /// its streams. A frame for a topic with no live channel, or whose
-    /// event is not handled yet, is dropped.
+    /// Routes a frame to the live channel of its topic: a broadcast or a
+    /// Postgres change goes to its streams. A frame for a topic with no live
+    /// channel, or whose event is not handled yet, is dropped.
     fn receive_frame(&mut self, message: Message) -> Vec<Effect> {
         let Some(channel) = self.routed_channel(&message.topic, None) else {
             tracing::debug!(
@@ -52,6 +54,7 @@ impl Machine {
                 };
                 vec![Effect::Deliver(channel, Delivery::Broadcast(broadcast))]
             }
+            "postgres_changes" => self.receive_postgres_change(&message, channel),
             _ => {
                 tracing::debug!(
                     "Dropping '{}' on '{}': unhandled event type",
@@ -61,6 +64,42 @@ impl Machine {
                 Vec::new()
             }
         }
+    }
+
+    /// Delivers the Postgres change `message` with the bindings the server
+    /// echoed whose ids it names, as supabase-swift's
+    /// `receivePostgresChange`. A change that does not decode is dropped.
+    fn receive_postgres_change(&self, message: &Message, channel: ChannelId) -> Vec<Effect> {
+        let Some(change) = message
+            .payload
+            .get("data")
+            .and_then(Value::as_object)
+            .and_then(PostgresChange::from_data)
+        else {
+            return Vec::new();
+        };
+        let ids: Vec<i64> = message
+            .payload
+            .get("ids")
+            .and_then(Value::as_array)
+            .map(|ids| ids.iter().filter_map(Value::as_i64).collect())
+            .unwrap_or_default();
+        let matched: Vec<_> = self
+            .channels
+            .get(&channel)
+            .map(|record| {
+                record
+                    .server_changes
+                    .iter()
+                    .filter(|binding| ids.contains(&binding.id))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        vec![Effect::Deliver(
+            channel,
+            Delivery::PostgresChange { change, matched },
+        )]
     }
 
     /// Delivers a binary broadcast to the live channel of its wire topic.

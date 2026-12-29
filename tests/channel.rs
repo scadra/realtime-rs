@@ -12,7 +12,8 @@ use common::{Server, ServerSocket, WAIT, read_binary, read_close, read_text};
 use futures_util::SinkExt;
 use serde_json::{Value, json};
 use supabase_realtime::{
-    BroadcastEvent, BroadcastOptions, BroadcastPayload, ErrorKind, RealtimeChannelConfiguration,
+    BroadcastEvent, BroadcastOptions, BroadcastPayload, ErrorKind, PostgresChangeEvent,
+    PostgresChangeKind, PostgresChangesOptions, RealtimeChannelConfiguration,
     RealtimeChannelStatus, RealtimeClient, RealtimeClientStatus,
 };
 use tokio::time::timeout;
@@ -226,7 +227,9 @@ async fn stops_a_subscribe_in_flight_on_unsubscribe() {
         channel.unsubscribe().await;
         socket
     };
-    let (subscribed, _socket) = tokio::join!(channel.subscribe(), stopped);
+    let (subscribed, _socket) = timeout(WAIT, async { tokio::join!(channel.subscribe(), stopped) })
+        .await
+        .unwrap();
     let error = subscribed.unwrap_err();
     assert_eq!(
         (error.kind(), error.message(), channel.status()),
@@ -1681,4 +1684,147 @@ async fn refuses_to_store_an_http_broadcast_on_a_public_channel_before_seeing_it
         .await
         .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::InvalidRequest);
+}
+
+/// The inserts on `public.todos`.
+fn todo_inserts() -> PostgresChangesOptions {
+    PostgresChangesOptions::new()
+        .event(PostgresChangeEvent::Insert)
+        .table("todos")
+}
+
+/// Accepts the client's socket, reads its join, and confirms it with
+/// `response`, such as the Postgres bindings the server echoes.
+async fn accept_and_echo(server: &Server, response: Value) -> ServerSocket {
+    let (mut socket, _) = server.accept().await;
+    let join = read_text(&mut socket).await;
+    reply(&mut socket, join[1].as_str().unwrap(), "ok", response).await;
+    socket
+}
+
+/// Sends a `postgres_changes` message on `room:lobby` for an insert into
+/// `table` of the row whose id is `id`, which the server matched to the
+/// bindings `ids`.
+async fn postgres_insert(socket: &mut ServerSocket, ids: Value, table: &str, id: i64) {
+    let message = json!([
+        null,
+        null,
+        "realtime:room:lobby",
+        "postgres_changes",
+        {
+            "ids": ids,
+            "data": {"type": "INSERT", "schema": "public", "table": table, "record": {"id": id}},
+        }
+    ]);
+    socket
+        .send(Message::text(message.to_string()))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn sends_the_postgres_changes_streams_in_the_join() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let _todos = channel.postgres_changes(todo_inserts());
+    let _users = channel.postgres_changes(
+        PostgresChangesOptions::new()
+            .table("users")
+            .filter("id=eq.1"),
+    );
+    let join = join_of(&server, &channel).await;
+    assert_eq!(
+        join[4]["config"]["postgres_changes"],
+        json!([
+            {"event": "INSERT", "schema": "public", "table": "todos"},
+            {"event": "*", "schema": "public", "table": "users", "filter": "id=eq.1"},
+        ]),
+        "{join}"
+    );
+}
+
+#[tokio::test]
+async fn hands_a_postgres_change_only_to_the_stream_of_its_binding() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let mut todos = channel.postgres_changes(todo_inserts());
+    let mut users = channel.postgres_changes(PostgresChangesOptions::new().table("users"));
+    let echoed = json!({"postgres_changes": [
+        {"id": 7, "event": "INSERT", "schema": "public", "table": "todos"},
+        {"id": 8, "event": "*", "schema": "public", "table": "users"},
+    ]});
+    let (subscribed, mut socket) =
+        tokio::join!(channel.subscribe(), accept_and_echo(&server, echoed));
+    subscribed.unwrap();
+    postgres_insert(&mut socket, json!([7]), "todos", 1).await;
+    postgres_insert(&mut socket, json!([8]), "users", 2).await;
+    let todo = timeout(WAIT, todos.next()).await.unwrap().unwrap();
+    let user = timeout(WAIT, users.next()).await.unwrap().unwrap();
+    assert_eq!(
+        (
+            todo.kind(),
+            todo.table(),
+            todo.record().and_then(|row| row.get("id")),
+            user.table(),
+        ),
+        (
+            &PostgresChangeKind::Insert,
+            "todos",
+            Some(&json!(1)),
+            "users"
+        ),
+        "{todo:?} {user:?}"
+    );
+}
+
+#[tokio::test]
+async fn ends_the_postgres_changes_of_a_removed_channel() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let mut todos = channel.postgres_changes(todo_inserts());
+    timeout(WAIT, client.remove_channel(&channel))
+        .await
+        .unwrap();
+    assert_eq!(timeout(WAIT, todos.next()).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn streams_the_postgres_changes_as_a_stream() {
+    use futures_util::StreamExt;
+
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let mut todos = channel.postgres_changes(todo_inserts());
+    let echoed = json!({"postgres_changes": [
+        {"id": 7, "event": "INSERT", "schema": "public", "table": "todos"},
+    ]});
+    let (subscribed, mut socket) =
+        tokio::join!(channel.subscribe(), accept_and_echo(&server, echoed));
+    subscribed.unwrap();
+    postgres_insert(&mut socket, json!([7]), "todos", 1).await;
+    let change = timeout(WAIT, StreamExt::next(&mut todos))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(change.table(), "todos", "{change:?}");
+}
+
+#[tokio::test]
+async fn ends_at_once_the_postgres_changes_asked_of_a_removed_channel() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    timeout(WAIT, client.remove_channel(&channel))
+        .await
+        .unwrap();
+    assert_eq!(
+        timeout(WAIT, channel.postgres_changes(todo_inserts()).next())
+            .await
+            .unwrap(),
+        None
+    );
 }

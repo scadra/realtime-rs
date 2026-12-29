@@ -19,6 +19,7 @@ mod channel_loss;
 mod connection;
 mod heartbeat;
 mod logs;
+mod postgres;
 mod push;
 mod reconnect;
 mod remove;
@@ -167,6 +168,7 @@ fn subscribe(waiter: WaiterId) -> Event {
         channel: CHANNEL,
         topic: TOPIC.to_owned(),
         configuration: RealtimeChannelConfiguration::default(),
+        bindings: Vec::new(),
         waiter,
     }
 }

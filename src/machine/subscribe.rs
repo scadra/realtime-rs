@@ -9,7 +9,10 @@ use super::{
     AccessToken, ChannelId, ChannelRecord, Connection, Effect, Event, Machine, Outcome, Phase,
     TimerId, WaiterId, inbound,
 };
-use crate::{RealtimeChannelConfiguration, RealtimeError, error::JoinRecovery, protocol::Message};
+use crate::{
+    PostgresChangesOptions, RealtimeChannelConfiguration, RealtimeError, error::JoinRecovery,
+    postgres_change::ServerPostgresBinding, protocol::Message,
+};
 
 /// The waits between join attempts after a timeout, a lost connection, or a
 /// join error that may pass, as supabase-swift's `rejoinBackoff`. The last
@@ -32,12 +35,13 @@ pub(super) fn rejoin_delay(attempt: u32) -> Duration {
 }
 
 /// The payload of a `phx_join`, as supabase-swift's `RealtimeJoinConfig`
-/// encodes `configuration`, and `access_token` when a token is set. The
-/// other options of broadcast, presence and Postgres changes come with their
-/// issues.
+/// encodes `configuration` and the Postgres changes `bindings` in order, and
+/// `access_token` when a token is set. The other options of broadcast,
+/// presence and Postgres changes come with their issues.
 fn join_payload(
     version: &str,
     configuration: &RealtimeChannelConfiguration,
+    bindings: &[PostgresChangesOptions],
     access_token: Option<&AccessToken>,
 ) -> Map<String, Value> {
     let mut broadcast = json!({
@@ -51,7 +55,10 @@ fn join_payload(
     let config = json!({
         "broadcast": broadcast,
         "presence": {"key": "", "enabled": false},
-        "postgres_changes": [],
+        "postgres_changes": bindings
+            .iter()
+            .map(PostgresChangesOptions::join_config)
+            .collect::<Vec<_>>(),
         "private": configuration.private,
     });
     let mut payload = Map::from_iter([
@@ -67,12 +74,14 @@ fn join_payload(
 impl Machine {
     /// Starts a subscription, or joins the one in flight. A subscribed
     /// channel resumes the caller at once. A channel keeps the
-    /// `configuration` of its first subscribe.
+    /// `configuration` of its first subscribe, and the Postgres changes
+    /// `bindings` of its last, for its next joins.
     pub(super) fn subscribe(
         &mut self,
         channel: ChannelId,
         topic: &str,
         configuration: RealtimeChannelConfiguration,
+        bindings: Vec<PostgresChangesOptions>,
         waiter: WaiterId,
     ) -> Vec<Effect> {
         if !self.registered.contains(&channel) {
@@ -91,6 +100,7 @@ impl Machine {
             .channels
             .entry(channel)
             .or_insert_with(|| ChannelRecord::new(topic, configuration));
+        record.bindings = bindings;
         effects.extend(match record.phase {
             Phase::Subscribed { .. } => {
                 tracing::debug!("Subscribe no-op for channel '{topic}': already subscribed");
@@ -157,6 +167,7 @@ impl Machine {
         let payload = join_payload(
             &self.options.version,
             &record.configuration,
+            &record.bindings,
             self.tokens.token(),
         );
         let mut effects = self.set_phase(
@@ -257,7 +268,7 @@ impl Machine {
                     "Late join reply for channel '{}' during the rejoin backoff",
                     super::topic(&record.wire_topic)
                 );
-                let mut effects = self.confirm_join(channel, ref_);
+                let mut effects = self.accept_join(channel, ref_, message);
                 effects.push(Effect::Cancel(TimerId::Rejoin { channel }));
                 effects
             }
@@ -275,7 +286,7 @@ impl Machine {
         channel: ChannelId,
     ) -> Vec<Effect> {
         let mut effects = match inbound::reply_status(message) {
-            Some("ok") => self.confirm_join(channel, ref_),
+            Some("ok") => self.accept_join(channel, ref_, message),
             Some("error") => {
                 tracing::debug!(
                     "Server refused the join for channel '{}' (ref: {ref_})",
@@ -332,6 +343,18 @@ impl Machine {
         };
         let attempt = *attempt;
         self.send_join(channel, attempt + 1)
+    }
+
+    /// Applies an `ok` to the join `ref_` of `channel`, as supabase-swift's
+    /// `joinAccepted`: keeps the bindings the server echoed in `message`,
+    /// then confirms the join.
+    fn accept_join(&mut self, channel: ChannelId, ref_: &str, message: &Message) -> Vec<Effect> {
+        if let (Some(record), Some(changes)) =
+            (self.channels.get_mut(&channel), server_changes(message))
+        {
+            record.server_changes = changes;
+        }
+        self.confirm_join(channel, ref_)
     }
 
     /// Confirms the join `ref_` of `channel`: its callers resume, and it is
@@ -462,4 +485,21 @@ impl Machine {
         }
         vec![Effect::PublishChannelStatus(channel, status)]
     }
+}
+
+/// The bindings the server echoed in the join reply `message`, with their
+/// ids, or `None` when it echoed no list. An entry that does not decode is
+/// skipped.
+fn server_changes(message: &Message) -> Option<Vec<ServerPostgresBinding>> {
+    let entries = message
+        .payload
+        .get("response")?
+        .get("postgres_changes")?
+        .as_array()?;
+    Some(
+        entries
+            .iter()
+            .filter_map(ServerPostgresBinding::from_reply)
+            .collect(),
+    )
 }

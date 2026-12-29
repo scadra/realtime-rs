@@ -50,6 +50,7 @@ fn sends_a_join_that_asks_for_the_own_broadcasts_of_the_client() {
             channel: CHANNEL,
             topic: TOPIC.to_owned(),
             configuration,
+            bindings: Vec::new(),
             waiter: WaiterId(2),
         }),
         [
@@ -73,6 +74,7 @@ fn sends_a_join_that_asks_for_acknowledged_broadcasts() {
             channel: CHANNEL,
             topic: TOPIC.to_owned(),
             configuration,
+            bindings: Vec::new(),
             waiter: WaiterId(2),
         }),
         [
@@ -96,6 +98,7 @@ fn sends_the_join_of_a_private_channel_as_private() {
             channel: CHANNEL,
             topic: TOPIC.to_owned(),
             configuration,
+            bindings: Vec::new(),
             waiter: WaiterId(2),
         }),
         [
@@ -123,6 +126,7 @@ fn sends_the_replay_window_of_a_channel_in_its_join() {
             channel: CHANNEL,
             topic: TOPIC.to_owned(),
             configuration,
+            bindings: Vec::new(),
             waiter: WaiterId(2),
         }),
         [

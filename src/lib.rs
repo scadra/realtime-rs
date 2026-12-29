@@ -52,6 +52,7 @@ mod heartbeat;
 mod http;
 mod log_level;
 mod machine;
+mod postgres_change;
 mod protocol;
 mod shell;
 mod status;
@@ -59,13 +60,18 @@ mod transport;
 
 pub use broadcast::{BroadcastEvent, BroadcastMessage, BroadcastPayload, TypedBroadcastMessage};
 pub use broadcast_options::BroadcastOptions;
-pub use channel::{Broadcasts, ChannelStatusChanges, RealtimeChannel, TypedBroadcasts};
+pub use channel::{
+    Broadcasts, ChannelStatusChanges, PostgresChanges, RealtimeChannel, TypedBroadcasts,
+};
 pub use channel_configuration::{BroadcastReplay, RealtimeChannelConfiguration};
 pub use client::{Heartbeats, RealtimeClient, RealtimeClientBuilder, StatusChanges};
 pub use error::{ErrorKind, RealtimeError, Result};
 pub use futures_core;
 pub use heartbeat::HeartbeatEvent;
 pub use log_level::RealtimeServerLogLevel;
+pub use postgres_change::{
+    PostgresChange, PostgresChangeEvent, PostgresChangeKind, PostgresChangesOptions, PostgresRow,
+};
 /// The `serde` version of the `DeserializeOwned` bound of
 /// [`BroadcastMessage::decode`].
 ///

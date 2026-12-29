@@ -1,0 +1,556 @@
+//! The changes of Postgres rows, as supabase-swift's `PostgresChange.swift`,
+//! the `PostgresChangeEvent` and `PostgresJoinConfig` of
+//! `RealtimeJoinConfig.swift`, and `ServerPostgresBinding.swift`.
+
+use serde_json::{Map, Value, json};
+
+/// The statements a [`PostgresChanges`](crate::PostgresChanges) stream asks
+/// the server for, as supabase-swift's `PostgresChangeEvent`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PostgresChangeEvent {
+    /// The inserts only.
+    Insert,
+    /// The updates only.
+    Update,
+    /// The deletes only.
+    Delete,
+    /// The inserts, updates and deletes.
+    #[default]
+    All,
+}
+
+impl PostgresChangeEvent {
+    /// The event as the server reads it, such as `"INSERT"`.
+    fn as_str(self) -> &'static str {
+        match self {
+            PostgresChangeEvent::Insert => "INSERT",
+            PostgresChangeEvent::Update => "UPDATE",
+            PostgresChangeEvent::Delete => "DELETE",
+            PostgresChangeEvent::All => "*",
+        }
+    }
+
+    /// Whether `event`, as the server sends it, is one of the events.
+    fn is_known(event: &str) -> bool {
+        matches!(event, "INSERT" | "UPDATE" | "DELETE" | "*")
+    }
+}
+
+/// The changes a
+/// [`RealtimeChannel::postgres_changes`](crate::RealtimeChannel::postgres_changes)
+/// stream receives: those of `event` on the rows of `schema`, of one table
+/// or of every table, which `filter` matches.
+///
+/// # Example
+///
+/// ```
+/// use supabase_realtime::{PostgresChangeEvent, PostgresChangesOptions};
+///
+/// let options = PostgresChangesOptions::new()
+///     .event(PostgresChangeEvent::Insert)
+///     .table("todos")
+///     .filter("id=eq.1");
+/// # let _ = options;
+/// ```
+///
+/// ```compile_fail
+/// #![deny(unused_must_use)]
+/// supabase_realtime::PostgresChangesOptions::new().table("todos");
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+#[must_use = "options do nothing until a stream is opened with them"]
+pub struct PostgresChangesOptions {
+    pub(crate) event: PostgresChangeEvent,
+    pub(crate) schema: String,
+    /// The table. `None` asks for every table of the schema.
+    pub(crate) table: Option<String>,
+    /// The filter. `None` asks for every row.
+    pub(crate) filter: Option<String>,
+}
+
+impl Default for PostgresChangesOptions {
+    fn default() -> Self {
+        PostgresChangesOptions {
+            event: PostgresChangeEvent::All,
+            schema: "public".to_owned(),
+            table: None,
+            filter: None,
+        }
+    }
+}
+
+impl PostgresChangesOptions {
+    /// The default options: every event on every table of the `public`
+    /// schema.
+    pub fn new() -> Self {
+        PostgresChangesOptions::default()
+    }
+
+    /// Sets the statements to receive. Defaults to
+    /// [`PostgresChangeEvent::All`].
+    pub fn event(mut self, event: PostgresChangeEvent) -> Self {
+        self.event = event;
+        self
+    }
+
+    /// Sets the schema of the table. Defaults to `"public"`.
+    pub fn schema(mut self, schema: impl Into<String>) -> Self {
+        self.schema = schema.into();
+        self
+    }
+
+    /// Sets the table. By default the stream receives the changes of every
+    /// table of the schema.
+    pub fn table(mut self, table: impl Into<String>) -> Self {
+        self.table = Some(table.into());
+        self
+    }
+
+    /// Sets the filter, in the server's grammar `column=operator.value`,
+    /// such as `"id=eq.1"`. The server sends only the changes of the rows it
+    /// matches. By default the stream receives the changes of every row.
+    pub fn filter(mut self, filter: impl Into<String>) -> Self {
+        self.filter = Some(filter.into());
+        self
+    }
+
+    /// The entry of the `postgres_changes` list of a join, as
+    /// supabase-swift's `PostgresJoinConfig` encodes it: `table` and
+    /// `filter` are left out when unset.
+    pub(crate) fn join_config(&self) -> Value {
+        let mut entry = json!({"event": self.event.as_str(), "schema": self.schema});
+        if let Some(table) = &self.table {
+            entry["table"] = Value::from(table.as_str());
+        }
+        if let Some(filter) = &self.filter {
+            entry["filter"] = Value::from(filter.as_str());
+        }
+        entry
+    }
+}
+
+/// A binding the server echoed in a join reply, with the id that its change
+/// frames name, as supabase-swift's `ServerPostgresBinding`.
+///
+/// `event` keeps the raw value, so an event this crate does not know does not
+/// fail the join.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ServerPostgresBinding {
+    pub(crate) id: i64,
+    /// The event. `None` when the server echoed none.
+    pub(crate) event: Option<String>,
+    pub(crate) schema: String,
+    /// The table. `None` for every table of the schema.
+    pub(crate) table: Option<String>,
+    /// The filter. `None` for every row.
+    pub(crate) filter: Option<String>,
+}
+
+impl ServerPostgresBinding {
+    /// Reads one entry of the `postgres_changes` list of a join reply.
+    /// `None` when it does not decode: it has no integer `id` or no string
+    /// `schema`, or an `event`, `table` or `filter` that is not a string.
+    pub(crate) fn from_reply(entry: &Value) -> Option<ServerPostgresBinding> {
+        let entry = entry.as_object()?;
+        let optional = |key: &str| match entry.get(key) {
+            None | Some(Value::Null) => Some(None),
+            Some(Value::String(value)) => Some(Some(value.clone())),
+            Some(_) => None,
+        };
+        Some(ServerPostgresBinding {
+            id: entry.get("id")?.as_i64()?,
+            event: optional("event")?,
+            schema: entry.get("schema")?.as_str()?.to_owned(),
+            table: optional("table")?,
+            filter: optional("filter")?,
+        })
+    }
+
+    /// Whether `change`, which the server matched to this binding, belongs to
+    /// a stream opened with `options`: the same schema, table and filter, and
+    /// an event that fits. When the echoed event is one this crate does not
+    /// know, the change's own kind stands in for it.
+    pub(crate) fn matches(
+        &self,
+        options: &PostgresChangesOptions,
+        change: &PostgresChange,
+    ) -> bool {
+        if self.schema != options.schema
+            || self.table != options.table
+            || self.filter != options.filter
+        {
+            return false;
+        }
+        if options.event == PostgresChangeEvent::All {
+            return true;
+        }
+        match self.event.as_deref() {
+            Some(event) if !PostgresChangeEvent::is_known(event) => {
+                change.kind.as_str() == options.event.as_str()
+            }
+            event => event == Some(options.event.as_str()),
+        }
+    }
+}
+
+/// The statement that made a [`PostgresChange`], as supabase-swift's
+/// `PostgresChange.Kind`. The server owns this set, so a match on it keeps a
+/// fallback branch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PostgresChangeKind {
+    /// A row was inserted.
+    Insert,
+    /// A row was updated.
+    Update,
+    /// A row was deleted.
+    Delete,
+    /// A statement this crate does not know, as the server sends it.
+    Other(String),
+}
+
+impl PostgresChangeKind {
+    /// The kind of the statement `kind`, as the server sends it.
+    fn from_wire(kind: &str) -> PostgresChangeKind {
+        match kind {
+            "INSERT" => PostgresChangeKind::Insert,
+            "UPDATE" => PostgresChangeKind::Update,
+            "DELETE" => PostgresChangeKind::Delete,
+            other => PostgresChangeKind::Other(other.to_owned()),
+        }
+    }
+
+    /// The statement as the server sends it, such as `"INSERT"`.
+    pub fn as_str(&self) -> &str {
+        match self {
+            PostgresChangeKind::Insert => "INSERT",
+            PostgresChangeKind::Update => "UPDATE",
+            PostgresChangeKind::Delete => "DELETE",
+            PostgresChangeKind::Other(kind) => kind,
+        }
+    }
+}
+
+/// A row change the server read from the Postgres write-ahead log, from
+/// [`RealtimeChannel::postgres_changes`](crate::RealtimeChannel::postgres_changes).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostgresChange {
+    pub(crate) kind: PostgresChangeKind,
+    pub(crate) schema: String,
+    pub(crate) table: String,
+    /// The row after the change. `None` when the server sent none.
+    pub(crate) record: Option<PostgresRow>,
+}
+
+impl PostgresChange {
+    /// Reads the `data` object of a `postgres_changes` message. `None` when
+    /// it has no string `type`, `schema` or `table`.
+    pub(crate) fn from_data(data: &Map<String, Value>) -> Option<PostgresChange> {
+        let text = |key: &str| data.get(key).and_then(Value::as_str);
+        Some(PostgresChange {
+            kind: PostgresChangeKind::from_wire(text("type")?),
+            schema: text("schema")?.to_owned(),
+            table: text("table")?.to_owned(),
+            record: data
+                .get("record")
+                .and_then(Value::as_object)
+                .map(|values| PostgresRow {
+                    values: values.clone(),
+                }),
+        })
+    }
+
+    /// The statement that made the change.
+    pub fn kind(&self) -> &PostgresChangeKind {
+        &self.kind
+    }
+
+    /// The schema of the changed table.
+    pub fn schema(&self) -> &str {
+        &self.schema
+    }
+
+    /// The changed table.
+    pub fn table(&self) -> &str {
+        &self.table
+    }
+
+    /// The row after the change, or `None` when the server sent none.
+    pub fn record(&self) -> Option<&PostgresRow> {
+        self.record.as_ref()
+    }
+}
+
+/// A row of a [`PostgresChange`]: its column values, by column name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostgresRow {
+    values: Map<String, Value>,
+}
+
+impl PostgresRow {
+    /// The value of `column`, or `None` when the row does not have it.
+    pub fn get(&self, column: impl AsRef<str>) -> Option<&Value> {
+        self.values.get(column.as_ref())
+    }
+
+    /// The column values, by column name.
+    pub fn as_json(&self) -> &Map<String, Value> {
+        &self.values
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // On wasm32 the tests run in Node under wasm-bindgen-test.
+    #[cfg(target_arch = "wasm32")]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
+
+    use super::*;
+
+    /// The server's echo of an insert binding on `todos`, with id 7.
+    fn inserts_on_todos() -> ServerPostgresBinding {
+        ServerPostgresBinding {
+            id: 7,
+            event: Some("INSERT".to_owned()),
+            schema: "public".to_owned(),
+            table: Some("todos".to_owned()),
+            filter: None,
+        }
+    }
+
+    /// A change of `kind` on `public.todos`, with no row.
+    fn change(kind: PostgresChangeKind) -> PostgresChange {
+        PostgresChange {
+            kind,
+            schema: "public".to_owned(),
+            table: "todos".to_owned(),
+            record: None,
+        }
+    }
+
+    /// The options of the inserts on `todos`.
+    fn insert_options() -> PostgresChangesOptions {
+        PostgresChangesOptions::new()
+            .event(PostgresChangeEvent::Insert)
+            .table("todos")
+    }
+
+    #[test]
+    fn asks_for_every_event_of_the_public_schema_by_default() {
+        let entry = PostgresChangesOptions::new().join_config();
+        assert_eq!(
+            entry,
+            json!({"event": "*", "schema": "public"}),
+            "{entry:?}"
+        );
+    }
+
+    #[test]
+    fn sends_the_event_schema_table_and_filter_it_was_given() {
+        let entry = PostgresChangesOptions::new()
+            .event(PostgresChangeEvent::Delete)
+            .schema("private")
+            .table("todos")
+            .filter("id=eq.1")
+            .join_config();
+        assert_eq!(
+            entry,
+            json!({"event": "DELETE", "schema": "private", "table": "todos", "filter": "id=eq.1"}),
+            "{entry:?}"
+        );
+    }
+
+    #[test]
+    fn sends_each_event_as_the_server_reads_it() {
+        let events = [
+            PostgresChangeEvent::Insert,
+            PostgresChangeEvent::Update,
+            PostgresChangeEvent::Delete,
+            PostgresChangeEvent::All,
+        ]
+        .map(PostgresChangeEvent::as_str);
+        assert_eq!(events, ["INSERT", "UPDATE", "DELETE", "*"], "{events:?}");
+    }
+
+    #[test]
+    fn reads_an_echoed_binding() {
+        let binding = ServerPostgresBinding::from_reply(&json!({
+            "id": 7, "event": "INSERT", "schema": "public", "table": "todos", "filter": "id=eq.1"
+        }));
+        assert_eq!(
+            binding,
+            Some(ServerPostgresBinding {
+                filter: Some("id=eq.1".to_owned()),
+                ..inserts_on_todos()
+            }),
+            "{binding:?}"
+        );
+    }
+
+    #[test]
+    fn reads_an_echoed_binding_without_event_table_or_filter() {
+        let binding =
+            ServerPostgresBinding::from_reply(&json!({"id": 7, "schema": "public", "table": null}));
+        assert_eq!(
+            binding,
+            Some(ServerPostgresBinding {
+                id: 7,
+                event: None,
+                schema: "public".to_owned(),
+                table: None,
+                filter: None,
+            }),
+            "{binding:?}"
+        );
+    }
+
+    #[test]
+    fn skips_an_echoed_binding_that_does_not_decode() {
+        let bindings = [
+            json!("not an object"),
+            json!({"schema": "public"}),
+            json!({"id": "7", "schema": "public"}),
+            json!({"id": 7}),
+            json!({"id": 7, "schema": 5}),
+            json!({"id": 7, "schema": "public", "event": 1}),
+            json!({"id": 7, "schema": "public", "table": 1}),
+            json!({"id": 7, "schema": "public", "filter": 1}),
+        ]
+        .map(|entry| ServerPostgresBinding::from_reply(&entry));
+        assert_eq!(bindings, [const { None }; 8], "{bindings:?}");
+    }
+
+    #[test]
+    fn matches_a_change_of_the_same_schema_table_filter_and_event() {
+        let matches =
+            inserts_on_todos().matches(&insert_options(), &change(PostgresChangeKind::Insert));
+        assert!(matches, "{matches:?}");
+    }
+
+    #[test]
+    fn does_not_match_another_schema_table_or_filter() {
+        let binding = inserts_on_todos();
+        let options = [
+            insert_options().schema("private"),
+            insert_options().table("users"),
+            insert_options().filter("id=eq.1"),
+        ];
+        let matches =
+            options.map(|options| binding.matches(&options, &change(PostgresChangeKind::Insert)));
+        assert_eq!(matches, [false; 3], "{matches:?}");
+    }
+
+    #[test]
+    fn matches_every_event_for_a_stream_of_all_events() {
+        let binding = ServerPostgresBinding {
+            event: Some("*".to_owned()),
+            ..inserts_on_todos()
+        };
+        let options = insert_options().event(PostgresChangeEvent::All);
+        let matches = binding.matches(&options, &change(PostgresChangeKind::Delete));
+        assert!(matches, "{matches:?}");
+    }
+
+    #[test]
+    fn does_not_match_another_echoed_event() {
+        let options = insert_options().event(PostgresChangeEvent::Update);
+        let matches = inserts_on_todos().matches(&options, &change(PostgresChangeKind::Update));
+        assert!(!matches, "{matches:?}");
+    }
+
+    #[test]
+    fn does_not_match_an_echo_without_an_event() {
+        let binding = ServerPostgresBinding {
+            event: None,
+            ..inserts_on_todos()
+        };
+        let matches = binding.matches(&insert_options(), &change(PostgresChangeKind::Insert));
+        assert!(!matches, "{matches:?}");
+    }
+
+    #[test]
+    fn lets_the_kind_decide_for_an_echoed_event_it_does_not_know() {
+        let binding = ServerPostgresBinding {
+            event: Some("TRUNCATE".to_owned()),
+            ..inserts_on_todos()
+        };
+        let matches = [PostgresChangeKind::Insert, PostgresChangeKind::Update]
+            .map(|kind| binding.matches(&insert_options(), &change(kind)));
+        assert_eq!(matches, [true, false], "{matches:?}");
+    }
+
+    #[test]
+    fn reads_a_change_with_its_kind_schema_table_and_record() {
+        let data = json!({
+            "type": "UPDATE", "schema": "public", "table": "todos", "record": {"id": 1}
+        });
+        let change = PostgresChange::from_data(data.as_object().unwrap());
+        let record = change
+            .as_ref()
+            .and_then(PostgresChange::record)
+            .map(|row| row.get("id"));
+        assert_eq!(
+            change
+                .as_ref()
+                .map(|change| (change.kind(), change.schema(), change.table())),
+            Some((&PostgresChangeKind::Update, "public", "todos")),
+            "{change:?}"
+        );
+        assert_eq!(record, Some(Some(&json!(1))), "{record:?}");
+    }
+
+    #[test]
+    fn reads_a_change_without_a_record_object() {
+        let data = json!({"type": "DELETE", "schema": "public", "table": "todos", "record": 1});
+        let read = PostgresChange::from_data(data.as_object().unwrap());
+        assert_eq!(read, Some(change(PostgresChangeKind::Delete)), "{read:?}");
+    }
+
+    #[test]
+    fn does_not_read_a_change_without_a_type_schema_or_table() {
+        let changes = [
+            json!({"schema": "public", "table": "todos"}),
+            json!({"type": "INSERT", "table": "todos"}),
+            json!({"type": "INSERT", "schema": "public"}),
+            json!({"type": 1, "schema": "public", "table": "todos"}),
+        ]
+        .map(|data| PostgresChange::from_data(data.as_object().unwrap()));
+        assert_eq!(changes, [const { None }; 4], "{changes:?}");
+    }
+
+    #[test]
+    fn reads_each_kind_as_the_server_sends_it() {
+        let kinds = ["INSERT", "UPDATE", "DELETE", "TRUNCATE"].map(PostgresChangeKind::from_wire);
+        assert_eq!(
+            kinds,
+            [
+                PostgresChangeKind::Insert,
+                PostgresChangeKind::Update,
+                PostgresChangeKind::Delete,
+                PostgresChangeKind::Other("TRUNCATE".to_owned()),
+            ],
+            "{kinds:?}"
+        );
+        let names = kinds.each_ref().map(PostgresChangeKind::as_str);
+        assert_eq!(
+            names,
+            ["INSERT", "UPDATE", "DELETE", "TRUNCATE"],
+            "{names:?}"
+        );
+    }
+
+    #[test]
+    fn reads_the_columns_of_a_row() {
+        let data =
+            json!({"type": "INSERT", "schema": "public", "table": "todos", "record": {"id": 1}});
+        let change = PostgresChange::from_data(data.as_object().unwrap()).unwrap();
+        let row = change.record().unwrap();
+        assert_eq!(
+            (row.get("id"), row.get("name"), row.as_json()),
+            (Some(&json!(1)), None, data["record"].as_object().unwrap()),
+            "{row:?}"
+        );
+    }
+}

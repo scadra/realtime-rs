@@ -17,8 +17,8 @@ use serde_json::{Map, Value};
 use tokio::sync::{self, mpsc, oneshot};
 
 use crate::{
-    HeartbeatEvent, RealtimeChannelConfiguration, RealtimeClientStatus, Result,
-    WebSocketConnection, WebSocketEvent, WebSocketFrame, WebSocketSink, WebSocketTransport,
+    HeartbeatEvent, PostgresChangesOptions, RealtimeChannelConfiguration, RealtimeClientStatus,
+    Result, WebSocketConnection, WebSocketEvent, WebSocketFrame, WebSocketSink, WebSocketTransport,
     client::{AccessTokenCallback, Registry},
     machine::{
         AccessToken, ChannelId, CoreTime, Effect, Event, Machine, Options, Outcome, SocketId,
@@ -153,6 +153,8 @@ pub(crate) enum Input {
         topic: String,
         /// Its options.
         configuration: RealtimeChannelConfiguration,
+        /// The options of its open Postgres changes streams, in order.
+        bindings: Vec<PostgresChangesOptions>,
         /// The caller.
         waiter: WaiterId,
         /// Where the outcome goes.
@@ -416,6 +418,7 @@ impl Shell {
                 channel,
                 topic,
                 configuration,
+                bindings,
                 waiter,
                 reply,
             } => {
@@ -424,6 +427,7 @@ impl Shell {
                     channel,
                     topic,
                     configuration,
+                    bindings,
                     waiter,
                 });
             }

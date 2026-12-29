@@ -17,9 +17,9 @@ use futures_util::future::join_all;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{
-    BroadcastMessage, ErrorKind, HeartbeatEvent, RealtimeChannel, RealtimeChannelConfiguration,
-    RealtimeChannelStatus, RealtimeClientStatus, RealtimeError, RealtimeServerLogLevel, Result,
-    WebSocketTransport, endpoint,
+    BroadcastMessage, ErrorKind, HeartbeatEvent, PostgresChange, PostgresChangesOptions,
+    RealtimeChannel, RealtimeChannelConfiguration, RealtimeChannelStatus, RealtimeClientStatus,
+    RealtimeError, RealtimeServerLogLevel, Result, WebSocketTransport, endpoint,
     http::Http,
     machine::{AccessToken, ChannelId, Delivery, Options, Outcome, WaiterId},
     shell::{self, Input, Shared, Shell},
@@ -127,12 +127,17 @@ pub(crate) struct Registry {
     last_id: u64,
 }
 
-/// A live channel, the subscribers of its status, and those of its
-/// broadcasts with the event each one listens to.
+/// A live channel, the subscribers of its status, those of its broadcasts
+/// with the event each one listens to, and those of its Postgres changes
+/// with their options, in the order they were opened.
 struct Registered {
     channel: RealtimeChannel,
     subscribers: Vec<mpsc::UnboundedSender<RealtimeChannelStatus>>,
     broadcasts: Vec<(String, mpsc::UnboundedSender<BroadcastMessage>)>,
+    postgres: Vec<(
+        PostgresChangesOptions,
+        mpsc::UnboundedSender<PostgresChange>,
+    )>,
 }
 
 impl Registry {
@@ -182,6 +187,45 @@ impl Registry {
         }
     }
 
+    /// Adds `subscriber` to the Postgres changes of `channel` that
+    /// `options` asks for. A spent channel drops it, which ends its stream.
+    pub(crate) fn listen_postgres(
+        &mut self,
+        channel: &RealtimeChannel,
+        options: PostgresChangesOptions,
+        subscriber: mpsc::UnboundedSender<PostgresChange>,
+    ) {
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.channel.is(channel))
+        {
+            entry.postgres.push((options, subscriber));
+        }
+    }
+
+    /// The options of the open Postgres changes streams of `channel`, in
+    /// the order they were opened, which its join sends, as
+    /// supabase-swift's `joinSnapshot`. A stream whose consumer is gone
+    /// leaves.
+    pub(crate) fn bindings(&mut self, channel: &RealtimeChannel) -> Vec<PostgresChangesOptions> {
+        let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.channel.is(channel))
+        else {
+            return Vec::new();
+        };
+        entry
+            .postgres
+            .retain(|(_, subscriber)| !subscriber.is_closed());
+        entry
+            .postgres
+            .iter()
+            .map(|(options, _)| options.clone())
+            .collect()
+    }
+
     /// Hands `delivery` to the streams of the live channel `id` it belongs
     /// to. Event names match exactly, case included, as the server sends
     /// them.
@@ -202,6 +246,20 @@ impl Registry {
                     !subscriber.is_closed()
                 }
             }),
+            // A change reaches only the streams that one of the bindings the
+            // server matched it to fits, as in supabase-swift.
+            Delivery::PostgresChange { change, matched } => {
+                entry.postgres.retain(|(options, subscriber)| {
+                    if matched
+                        .iter()
+                        .any(|binding| binding.matches(options, &change))
+                    {
+                        subscriber.send(change.clone()).is_ok()
+                    } else {
+                        !subscriber.is_closed()
+                    }
+                });
+            }
         }
     }
 
@@ -384,6 +442,7 @@ impl RealtimeClient {
             channel: channel.clone(),
             subscribers: Vec::new(),
             broadcasts: Vec::new(),
+            postgres: Vec::new(),
         });
         let _ = self.inner.inbox.send(Input::ChannelCreated(id));
         channel
@@ -929,6 +988,7 @@ mod tests {
             channel: channel.clone(),
             subscribers: Vec::new(),
             broadcasts: Vec::new(),
+            postgres: Vec::new(),
         });
         (registry, channel)
     }
@@ -968,5 +1028,93 @@ mod tests {
         registry.listen(&channel, "chat".to_owned(), kept);
         registry.deliver(ChannelId(1), broadcast("cursor"));
         assert_eq!(registry.entries[0].broadcasts.len(), 1);
+    }
+
+    /// The inserts on `public.todos`.
+    fn todo_inserts() -> PostgresChangesOptions {
+        PostgresChangesOptions::new()
+            .event(crate::PostgresChangeEvent::Insert)
+            .table("todos")
+    }
+
+    /// An insert into `todos` that the server matched to its echo of
+    /// [`todo_inserts`].
+    fn todo_insert() -> Delivery {
+        let data = serde_json::json!({"type": "INSERT", "schema": "public", "table": "todos"});
+        Delivery::PostgresChange {
+            change: PostgresChange::from_data(data.as_object().unwrap()).unwrap(),
+            matched: vec![crate::postgres_change::ServerPostgresBinding {
+                id: 7,
+                event: Some("INSERT".to_owned()),
+                schema: "public".to_owned(),
+                table: Some("todos".to_owned()),
+                filter: None,
+            }],
+        }
+    }
+
+    #[test]
+    fn hands_a_change_only_to_the_streams_a_matched_binding_fits() {
+        let (mut registry, channel) = registry_with_a_channel();
+        let (todos, mut todo_changes) = mpsc::unbounded_channel();
+        registry.listen_postgres(&channel, todo_inserts(), todos);
+        let (users, mut user_changes) = mpsc::unbounded_channel();
+        registry.listen_postgres(&channel, todo_inserts().table("users"), users);
+        registry.deliver(ChannelId(1), todo_insert());
+        let received = (
+            todo_changes
+                .try_recv()
+                .map(|change| change.table().to_owned()),
+            user_changes.try_recv().is_err(),
+        );
+        assert_eq!(received, (Ok("todos".to_owned()), true), "{received:?}");
+    }
+
+    #[test]
+    fn lists_the_options_of_the_open_postgres_streams_in_order() {
+        let (mut registry, channel) = registry_with_a_channel();
+        let (first, _first) = mpsc::unbounded_channel();
+        registry.listen_postgres(&channel, todo_inserts(), first);
+        let (dropped, _) = mpsc::unbounded_channel();
+        registry.listen_postgres(&channel, PostgresChangesOptions::new(), dropped);
+        let (last, _last) = mpsc::unbounded_channel();
+        registry.listen_postgres(&channel, todo_inserts().table("users"), last);
+        let bindings = registry.bindings(&channel);
+        assert_eq!(
+            (bindings, registry.entries[0].postgres.len()),
+            (vec![todo_inserts(), todo_inserts().table("users")], 2),
+            "{:?}",
+            registry.entries[0].postgres
+        );
+    }
+
+    #[test]
+    fn lists_no_bindings_for_a_spent_channel() {
+        let (mut registry, channel) = registry_with_a_channel();
+        let (stream, _changes) = mpsc::unbounded_channel();
+        registry.listen_postgres(&channel, todo_inserts(), stream);
+        registry.finish(ChannelId(1));
+        let bindings = registry.bindings(&channel);
+        assert!(bindings.is_empty(), "{bindings:?}");
+    }
+
+    #[test]
+    fn forgets_a_dropped_postgres_stream_on_a_delivery() {
+        let (mut registry, channel) = registry_with_a_channel();
+        let (matched, _) = mpsc::unbounded_channel();
+        registry.listen_postgres(&channel, todo_inserts(), matched);
+        let (other, _) = mpsc::unbounded_channel();
+        registry.listen_postgres(&channel, todo_inserts().table("users"), other);
+        registry.deliver(ChannelId(1), todo_insert());
+        assert!(registry.entries[0].postgres.is_empty());
+    }
+
+    #[test]
+    fn keeps_a_postgres_stream_of_another_table_on_a_delivery() {
+        let (mut registry, channel) = registry_with_a_channel();
+        let (kept, _changes) = mpsc::unbounded_channel();
+        registry.listen_postgres(&channel, todo_inserts().table("users"), kept);
+        registry.deliver(ChannelId(1), todo_insert());
+        assert_eq!(registry.entries[0].postgres.len(), 1);
     }
 }

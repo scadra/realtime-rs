@@ -161,6 +161,7 @@ fn subscribed_to(topic: &str) -> Harness {
         channel: ChannelId(2),
         topic: topic.to_owned(),
         configuration: RealtimeChannelConfiguration::default(),
+        bindings: Vec::new(),
         waiter: WaiterId(2),
     });
     let serde_json::Value::Object(payload) = serde_json::json!({"status": "ok", "response": {}})
@@ -269,6 +270,7 @@ pub(super) fn acknowledging() -> Harness {
         channel: CHANNEL,
         topic: TOPIC.to_owned(),
         configuration: RealtimeChannelConfiguration::new().acknowledges_broadcasts(true),
+        bindings: Vec::new(),
         waiter: WaiterId(2),
     });
     harness.handle(server_message(
