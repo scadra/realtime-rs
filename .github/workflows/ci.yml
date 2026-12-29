@@ -235,16 +235,24 @@ jobs:
         with:
           version: latest
 
-      # Realtime needs only the database and the API gateway.
+      # Realtime needs only the database and the API gateway; the tests of
+      # Postgres changes write their rows through PostgREST.
       - name: Start Supabase
         working-directory: tests
         run: >-
-          supabase start -x studio,imgproxy,mailpit,storage-api,edge-runtime,logflare,vector,postgres-meta,supavisor,gotrue,postgrest
+          supabase start -x studio,imgproxy,mailpit,storage-api,edge-runtime,logflare,vector,postgres-meta,supavisor,gotrue
 
       # Right after `supabase start` returns, the gateway answers 502 for a few
       # seconds. A ping through it proves that it routes to Realtime.
       - name: Wait for Realtime
         run: timeout 60 sh -c 'until curl -sf -o /dev/null http://127.0.0.1:54321/realtime/v1/api/ping; do sleep 1; done'
+
+      # PostgREST may come up after Realtime. The anon key is the public demo
+      # key of every `supabase start` stack.
+      - name: Wait for PostgREST
+        env:
+          ANON_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6ImFub24iLCJleHAiOjE5ODM4MTI5OTZ9.CRXP1A7WOeoJeXxjNni43kdQwgnWNReilDMblYTn_I0
+        run: timeout 60 sh -c 'until curl -sf -o /dev/null -H "apikey: $ANON_KEY" "http://127.0.0.1:54321/rest/v1/rust_postgres_changes?limit=1"; do sleep 1; done'
 
       - name: Run the live tests
         run: cargo test --all-features --test live -- --ignored

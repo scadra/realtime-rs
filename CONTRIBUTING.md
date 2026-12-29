@@ -17,7 +17,7 @@ and are ignored by default. With Docker running:
 
 ```sh
 cd tests
-supabase start -x studio,imgproxy,mailpit,storage-api,edge-runtime,logflare,vector,postgres-meta,supavisor,gotrue,postgrest
+supabase start -x studio,imgproxy,mailpit,storage-api,edge-runtime,logflare,vector,postgres-meta,supavisor,gotrue
 cd ..
 cargo test --test live -- --ignored
 ```
