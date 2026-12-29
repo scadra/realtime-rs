@@ -40,12 +40,16 @@ fn join_payload(
     configuration: &RealtimeChannelConfiguration,
     access_token: Option<&AccessToken>,
 ) -> Map<String, Value> {
+    let mut broadcast = json!({
+        "ack": configuration.acknowledges_broadcasts,
+        "self": configuration.receives_own_broadcasts,
+        "replication_ready": false,
+    });
+    if let Some(replay) = &configuration.replay {
+        broadcast["replay"] = replay.join_config();
+    }
     let config = json!({
-        "broadcast": {
-            "ack": configuration.acknowledges_broadcasts,
-            "self": configuration.receives_own_broadcasts,
-            "replication_ready": false,
-        },
+        "broadcast": broadcast,
         "presence": {"key": "", "enabled": false},
         "postgres_changes": [],
         "private": configuration.private,

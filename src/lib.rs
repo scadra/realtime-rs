@@ -60,7 +60,7 @@ mod transport;
 pub use broadcast::{BroadcastEvent, BroadcastMessage, BroadcastPayload, TypedBroadcastMessage};
 pub use broadcast_options::BroadcastOptions;
 pub use channel::{Broadcasts, ChannelStatusChanges, RealtimeChannel, TypedBroadcasts};
-pub use channel_configuration::RealtimeChannelConfiguration;
+pub use channel_configuration::{BroadcastReplay, RealtimeChannelConfiguration};
 pub use client::{Heartbeats, RealtimeClient, RealtimeClientBuilder, StatusChanges};
 pub use error::{ErrorKind, RealtimeError, Result};
 pub use futures_core;

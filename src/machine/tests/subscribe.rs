@@ -2,7 +2,7 @@
 //! rejoins that follow.
 
 use super::*;
-use crate::machine::subscribe::rejoin_delay;
+use crate::{BroadcastReplay, machine::subscribe::rejoin_delay};
 
 // On wasm32 the tests run in Node and in Chrome under wasm-bindgen-test.
 #[cfg(target_arch = "wasm32")]
@@ -91,6 +91,33 @@ fn sends_the_join_of_a_private_channel_as_private() {
         unreachable!("a join is a send");
     };
     message.payload["config"]["private"] = json!(true);
+    assert_eq!(
+        harness.handle(Event::Subscribe {
+            channel: CHANNEL,
+            topic: TOPIC.to_owned(),
+            configuration,
+            waiter: WaiterId(2),
+        }),
+        [
+            channel_status(RealtimeChannelStatus::Subscribing { attempt: 1 }),
+            Effect::Send(message),
+            schedule_join_timeout("1"),
+        ]
+    );
+}
+
+#[test]
+fn sends_the_replay_window_of_a_channel_in_its_join() {
+    let mut harness = Harness::connected(SocketId(1));
+    let since = std::time::UNIX_EPOCH + Duration::from_millis(1500);
+    let configuration = RealtimeChannelConfiguration::new()
+        .private(true)
+        .replay(BroadcastReplay::since(since).limit(10));
+    let Effect::Send(mut message) = join("1") else {
+        unreachable!("a join is a send");
+    };
+    message.payload["config"]["private"] = json!(true);
+    message.payload["config"]["broadcast"]["replay"] = json!({"since": 1500, "limit": 10});
     assert_eq!(
         harness.handle(Event::Subscribe {
             channel: CHANNEL,
