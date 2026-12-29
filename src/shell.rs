@@ -104,6 +104,13 @@ pub(crate) enum Input {
     Heartbeats(mpsc::UnboundedSender<HeartbeatEvent>),
     /// The client created the channel.
     ChannelCreated(ChannelId),
+    /// A Postgres changes stream was opened on a channel.
+    BindingsChanged {
+        /// The channel.
+        channel: ChannelId,
+        /// The options of its open Postgres changes streams, in order.
+        bindings: Vec<PostgresChangesOptions>,
+    },
     /// `set_auth` was called.
     SetAuth {
         /// The token; `None` asks the access token callback.
@@ -376,6 +383,9 @@ impl Shell {
             }
             Input::Heartbeats(subscriber) => self.heartbeat_subscribers.push(subscriber),
             Input::ChannelCreated(channel) => self.apply(Event::ChannelCreated(channel)),
+            Input::BindingsChanged { channel, bindings } => {
+                self.apply(Event::BindingsChanged { channel, bindings });
+            }
             Input::SetAuth { token, done } => {
                 // Only `set_auth(None)` waits for the callback.
                 let waits = token.is_none();

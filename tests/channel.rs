@@ -1937,3 +1937,47 @@ async fn fails_the_subscribe_whose_join_reply_echoes_no_list() {
         )
     );
 }
+
+#[tokio::test]
+async fn rejoins_with_a_postgres_changes_stream_opened_after_the_subscribe() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let (subscribed, mut socket) = tokio::join!(channel.subscribe(), accept_and_confirm(&server));
+    subscribed.unwrap();
+    let mut statuses = channel.status_changes();
+    let mut todos = channel.postgres_changes(todo_inserts());
+    let leave = read_text(&mut socket).await;
+    let join = read_text(&mut socket).await;
+    let echoed = json!({"postgres_changes": [
+        {"id": 7, "event": "INSERT", "schema": "public", "table": "todos"},
+    ]});
+    reply(&mut socket, join[1].as_str().unwrap(), "ok", echoed).await;
+    postgres_insert(&mut socket, json!([7]), "todos", 1).await;
+    let change = timeout(WAIT, todos.next()).await.unwrap().unwrap();
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        seen.push(timeout(WAIT, statuses.next()).await.unwrap().unwrap());
+    }
+    assert_eq!(
+        (
+            leave[3].as_str(),
+            join[3].as_str(),
+            &join[4]["config"]["postgres_changes"],
+            change.table(),
+            seen,
+        ),
+        (
+            Some("phx_leave"),
+            Some("phx_join"),
+            &json!([{"event": "INSERT", "schema": "public", "table": "todos"}]),
+            "todos",
+            vec![
+                RealtimeChannelStatus::Subscribed,
+                RealtimeChannelStatus::Subscribing { attempt: 1 },
+                RealtimeChannelStatus::Subscribed,
+            ],
+        ),
+        "{leave} {join}"
+    );
+}

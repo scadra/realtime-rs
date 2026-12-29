@@ -374,3 +374,105 @@ fn accepts_an_echoed_event_it_does_not_know() {
         )]
     );
 }
+
+/// The Postgres changes streams of the channel under test now have the
+/// options `bindings`.
+fn bindings_changed(bindings: Vec<PostgresChangesOptions>) -> Event {
+    Event::BindingsChanged {
+        channel: CHANNEL,
+        bindings,
+    }
+}
+
+/// A machine whose channel joined with ref `"1"` and `bindings`, with no
+/// echo.
+fn subscribed_on(bindings: Vec<PostgresChangesOptions>) -> Harness {
+    let mut harness = Harness::connected(SocketId(1));
+    harness.handle(subscribe_with(WaiterId(2), bindings));
+    harness.handle(reply("1", "ok", json!({})));
+    harness
+}
+
+#[test]
+fn rejoins_a_subscribed_channel_with_a_new_binding() {
+    let mut harness = subscribed_on(Vec::new());
+    assert_eq!(
+        harness.handle(bindings_changed(vec![todo_inserts()])),
+        [
+            leave("1", "2"),
+            channel_status(RealtimeChannelStatus::Subscribing { attempt: 1 }),
+            join_with_bindings(
+                "3",
+                json!([{"event": "INSERT", "schema": "public", "table": "todos"}])
+            ),
+            schedule_join_timeout("3"),
+        ]
+    );
+    assert_eq!(
+        harness.handle(reply("3", "ok", json!({}))),
+        [
+            channel_status(RealtimeChannelStatus::Subscribed),
+            cancel_join_timeout("3"),
+        ]
+    );
+}
+
+#[test]
+fn does_not_rejoin_for_the_bindings_it_joined_with() {
+    let mut harness = subscribed_on(vec![todo_inserts()]);
+    assert_eq!(harness.handle(bindings_changed(vec![todo_inserts()])), []);
+}
+
+#[test]
+fn does_not_rejoin_for_a_removed_binding() {
+    let mut harness = subscribed_on(vec![todo_inserts(), user_one()]);
+    assert_eq!(harness.handle(bindings_changed(vec![todo_inserts()])), []);
+}
+
+#[test]
+fn rejoins_for_a_narrower_event_on_a_table_it_joined_for_every_event() {
+    let mut harness = subscribed_on(vec![every_todo()]);
+    let effects = harness.handle(bindings_changed(vec![
+        every_todo(),
+        every_todo().event(PostgresChangeEvent::Insert),
+    ]));
+    assert_eq!(effects.first(), Some(&leave("1", "2")), "{effects:?}");
+}
+
+/// Every event on `public.todos`.
+fn every_todo() -> PostgresChangesOptions {
+    PostgresChangesOptions::new().table("todos")
+}
+
+#[test]
+fn does_not_rejoin_a_channel_that_is_not_subscribed() {
+    let mut harness = Harness::connected(SocketId(1));
+    harness.handle(subscribe_with(WaiterId(2), Vec::new()));
+    harness.handle(Event::TimerFired(join_timeout("1")));
+    assert_eq!(harness.handle(bindings_changed(vec![todo_inserts()])), []);
+}
+
+#[test]
+fn does_nothing_for_a_channel_that_never_subscribed() {
+    let mut harness = Harness::connected(SocketId(1));
+    assert_eq!(harness.handle(bindings_changed(vec![todo_inserts()])), []);
+}
+
+#[test]
+fn joins_with_the_changed_bindings_on_its_next_join() {
+    let mut harness = Harness::connected(SocketId(1));
+    harness.handle(subscribe_with(WaiterId(2), Vec::new()));
+    harness.handle(Event::TimerFired(join_timeout("1")));
+    harness.handle(bindings_changed(vec![todo_inserts()]));
+    assert_eq!(
+        harness.handle(Event::TimerFired(REJOIN)),
+        [
+            channel_status(RealtimeChannelStatus::Subscribing { attempt: 2 }),
+            join_with_bindings(
+                "2",
+                json!([{"event": "INSERT", "schema": "public", "table": "todos"}])
+            ),
+            schedule_join_timeout("2"),
+        ]
+    );
+}

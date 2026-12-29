@@ -188,20 +188,23 @@ impl Registry {
     }
 
     /// Adds `subscriber` to the Postgres changes of `channel` that
-    /// `options` asks for. A spent channel drops it, which ends its stream.
+    /// `options` asks for, and returns whether it did. A spent channel
+    /// drops it, which ends its stream.
     pub(crate) fn listen_postgres(
         &mut self,
         channel: &RealtimeChannel,
         options: PostgresChangesOptions,
         subscriber: mpsc::UnboundedSender<PostgresChange>,
-    ) {
-        if let Some(entry) = self
+    ) -> bool {
+        let Some(entry) = self
             .entries
             .iter_mut()
             .find(|entry| entry.channel.is(channel))
-        {
-            entry.postgres.push((options, subscriber));
-        }
+        else {
+            return false;
+        };
+        entry.postgres.push((options, subscriber));
+        true
     }
 
     /// The options of the open Postgres changes streams of `channel`, in

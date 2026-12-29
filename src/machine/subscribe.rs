@@ -159,6 +159,7 @@ impl Machine {
         };
         record.timed_out_join_ref = None;
         record.sent_access_token = self.tokens.token().cloned();
+        record.joined_bindings = record.bindings.clone();
         let topic = record.wire_topic.clone();
         tracing::debug!(
             "Sending phx_join for channel '{}' (ref: {ref_}, attempt: {attempt})",
@@ -392,6 +393,54 @@ impl Machine {
                 join_ref: ref_.to_owned(),
             },
         ));
+        effects
+    }
+
+    /// Keeps `bindings` as the Postgres changes streams of `channel`, for
+    /// its next joins, as supabase-swift's `bindingsChanged`, and rejoins a
+    /// subscribed channel with a new one.
+    pub(super) fn bindings_changed(
+        &mut self,
+        channel: ChannelId,
+        bindings: Vec<PostgresChangesOptions>,
+    ) -> Vec<Effect> {
+        let Some(record) = self.channels.get_mut(&channel) else {
+            return Vec::new();
+        };
+        record.bindings = bindings;
+        self.rejoin_if_bindings_changed(channel)
+    }
+
+    /// Rejoins a subscribed channel when it has a binding its join did not
+    /// carry, so the server sends those changes too, as supabase-swift's
+    /// `rejoinIfBindingsChanged`. A removed binding never rejoins, and a
+    /// binding of every event does not stand for one of a narrower event.
+    ///
+    /// The channel leaves the old join and joins again with every binding.
+    /// It is [`RealtimeChannelStatus::Subscribing`](crate::RealtimeChannelStatus::Subscribing)
+    /// until the new join is confirmed.
+    fn rejoin_if_bindings_changed(&mut self, channel: ChannelId) -> Vec<Effect> {
+        let Some(record) = self.channels.get_mut(&channel) else {
+            return Vec::new();
+        };
+        let Phase::Subscribed { join_ref } = &record.phase else {
+            return Vec::new();
+        };
+        if record
+            .bindings
+            .iter()
+            .all(|binding| record.joined_bindings.contains(binding))
+        {
+            return Vec::new();
+        }
+        let join_ref = join_ref.clone();
+        tracing::debug!(
+            "Rejoining channel '{}' to add Postgres changes bindings",
+            super::topic(&record.wire_topic)
+        );
+        record.is_automatic_rejoin = true;
+        let mut effects = self.send_leave(channel, &join_ref);
+        effects.extend(self.send_join(channel, 1));
         effects
     }
 

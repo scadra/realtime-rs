@@ -258,7 +258,7 @@ impl Machine {
     }
 
     /// Sends `phx_leave` for the join `join_ref` on a connected socket.
-    fn send_leave(&mut self, channel: ChannelId, join_ref: &str) -> Vec<Effect> {
+    pub(super) fn send_leave(&mut self, channel: ChannelId, join_ref: &str) -> Vec<Effect> {
         if !self.is_connected() {
             return Vec::new();
         }

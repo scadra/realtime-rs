@@ -207,6 +207,14 @@ pub(crate) enum Event {
     },
     /// The client created `channel`.
     ChannelCreated(ChannelId),
+    /// A Postgres changes stream was opened on a channel.
+    BindingsChanged {
+        /// The channel.
+        channel: ChannelId,
+        /// The options of its open Postgres changes streams, in the order
+        /// they were opened.
+        bindings: Vec<PostgresChangesOptions>,
+    },
     /// `set_auth` was called. `None` asks the access token callback.
     SetAuth(Option<AccessToken>),
     /// The access token callback returned for fetch `generation`. `None`
@@ -405,9 +413,11 @@ struct ChannelRecord {
     /// The options the channel joins with.
     configuration: RealtimeChannelConfiguration,
     /// The options of the Postgres changes streams the last subscribe
-    /// found open, which its joins send, as supabase-swift's
-    /// `JoinSnapshot.bindings`.
+    /// found open, or a later stream, which its joins send, as
+    /// supabase-swift's `JoinSnapshot.bindings`.
     bindings: Vec<PostgresChangesOptions>,
+    /// The bindings its last `phx_join` sent.
+    joined_bindings: Vec<PostgresChangesOptions>,
     /// The bindings the server echoed in its last join reply, with the ids
     /// its change frames name.
     server_changes: Vec<ServerPostgresBinding>,
@@ -443,6 +453,7 @@ impl ChannelRecord {
             wire_topic: format!("realtime:{topic}"),
             configuration,
             bindings: Vec::new(),
+            joined_bindings: Vec::new(),
             server_changes: Vec::new(),
             phase: Phase::Unsubscribed,
             timed_out_join_ref: None,
@@ -737,6 +748,9 @@ impl Machine {
                 waiter,
             } => self.subscribe(channel, &topic, configuration, bindings, waiter),
             Event::Unsubscribe { channel, waiter } => self.unsubscribe(channel, waiter),
+            Event::BindingsChanged { channel, bindings } => {
+                self.bindings_changed(channel, bindings)
+            }
             Event::ChannelCreated(channel) => {
                 self.registered.insert(channel);
                 Vec::new()

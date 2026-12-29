@@ -164,11 +164,13 @@ impl RealtimeChannel {
         Broadcasts { messages }
     }
 
-    /// The changes of Postgres rows that `options` asks for, from the next
-    /// join on. Open the stream before [`RealtimeChannel::subscribe`]: its
-    /// join asks the server for the changes. The stream keeps every change
-    /// until it is read. It ends once the channel is removed or the client
-    /// is gone, and at once on a removed channel.
+    /// The changes of Postgres rows that `options` asks for. The join asks
+    /// the server for them: a stream opened on a subscribed channel makes it
+    /// leave and join again with every stream, and it is
+    /// [`RealtimeChannelStatus::Subscribing`] until the server confirms the
+    /// new join. The stream keeps every change until it is read. It ends
+    /// once the channel is removed or the client is gone, and at once on a
+    /// removed channel.
     ///
     /// The server sends the changes of a table in the `supabase_realtime`
     /// publication, and only the rows the token may read under row level
@@ -199,7 +201,15 @@ impl RealtimeChannel {
     pub fn postgres_changes(&self, options: PostgresChangesOptions) -> PostgresChanges {
         let (subscriber, changes) = mpsc::unbounded_channel();
         if let Some(client) = self.inner.client.upgrade() {
-            client.registry().listen_postgres(self, options, subscriber);
+            let mut registry = client.registry();
+            if registry.listen_postgres(self, options, subscriber) {
+                // Sent under the lock, so the shell gets the streams of
+                // each call in the order they were opened.
+                let _ = client.inbox.send(Input::BindingsChanged {
+                    channel: self.inner.id,
+                    bindings: registry.bindings(self),
+                });
+            }
         }
         PostgresChanges { changes }
     }
