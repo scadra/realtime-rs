@@ -628,6 +628,30 @@ async fn streams_the_insert_update_and_delete_of_a_row_in_order() {
     let updated = next_change_of(&mut changes, &id).await;
     delete_row(&id).await;
     let received = [inserted, updated, next_change_of(&mut changes, &id).await];
+    let now = host_time_ago(Duration::ZERO);
+    let near_now = |change: &PostgresChange| {
+        let gap = now
+            .duration_since(change.commit_timestamp())
+            .unwrap_or_else(|ahead| ahead.duration());
+        gap < Duration::from_secs(60)
+    };
+    let columns = |change: &PostgresChange| {
+        change
+            .columns()
+            .iter()
+            .map(|column| (column.name().to_owned(), column.type_name().to_owned()))
+            .collect::<Vec<_>>()
+    };
+    let both_columns = vec![
+        ("id".to_owned(), "text".to_owned()),
+        ("value".to_owned(), "text".to_owned()),
+    ];
+    assert!(
+        received
+            .iter()
+            .all(|change| near_now(change) && columns(change) == both_columns),
+        "{received:?}"
+    );
     let value = |change: &PostgresChange| {
         change
             .record()
