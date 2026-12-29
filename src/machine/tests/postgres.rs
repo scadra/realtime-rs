@@ -418,6 +418,28 @@ fn rejoins_a_subscribed_channel_with_a_new_binding() {
 }
 
 #[test]
+fn rejoins_once_the_join_is_confirmed_for_a_binding_added_during_it() {
+    let mut harness = Harness::connected(SocketId(1));
+    harness.handle(subscribe_with(WaiterId(2), Vec::new()));
+    assert_eq!(harness.handle(bindings_changed(vec![todo_inserts()])), []);
+    assert_eq!(
+        harness.handle(reply("1", "ok", json!({}))),
+        [
+            Effect::Resume(WaiterId(2), Outcome::Success),
+            channel_status(RealtimeChannelStatus::Subscribed),
+            leave("1", "2"),
+            channel_status(RealtimeChannelStatus::Subscribing { attempt: 1 }),
+            join_with_bindings(
+                "3",
+                json!([{"event": "INSERT", "schema": "public", "table": "todos"}])
+            ),
+            schedule_join_timeout("3"),
+            cancel_join_timeout("1"),
+        ]
+    );
+}
+
+#[test]
 fn does_not_rejoin_for_the_bindings_it_joined_with() {
     let mut harness = subscribed_on(vec![todo_inserts()]);
     assert_eq!(harness.handle(bindings_changed(vec![todo_inserts()])), []);

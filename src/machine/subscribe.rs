@@ -393,6 +393,8 @@ impl Machine {
                 join_ref: ref_.to_owned(),
             },
         ));
+        // A binding added while the join was in flight is not in it yet.
+        effects.extend(self.rejoin_if_bindings_changed(channel));
         effects
     }
 
