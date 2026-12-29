@@ -1,7 +1,8 @@
 //! Connect, disconnect, heartbeats, subscribe, unsubscribe, channel removal,
-//! the access token, broadcasts and private channels through the public API
-//! on wasm32, over the default transport, against the local stack of
-//! `supabase start`. They run in Node and in a headless browser.
+//! the access token, broadcasts, private channels, and stored broadcasts and
+//! their replay through the public API on wasm32, over the default
+//! transport, against the local stack of `supabase start`. They run in Node
+//! and in a headless browser.
 //!
 //! The tests are ignored by default. To run them, start the stack as
 //! `tests/live.rs` says, then:
@@ -14,15 +15,19 @@
 // These tests open sockets through a JavaScript host, which only wasm32 has.
 #![cfg(target_arch = "wasm32")]
 
-use std::{future::Future, pin::pin, time::Duration};
+use std::{
+    future::Future,
+    pin::pin,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use futures_util::future::{Either, select};
 use gloo_timers::future::TimeoutFuture;
 use serde_json::json;
 use supabase_realtime::{
-    BroadcastPayload, ErrorKind, HeartbeatEvent, RealtimeChannelConfiguration,
-    RealtimeChannelStatus, RealtimeClient, RealtimeClientStatus, RealtimeServerLogLevel,
-    StatusChanges,
+    BroadcastOptions, BroadcastPayload, BroadcastReplay, ErrorKind, HeartbeatEvent,
+    RealtimeChannelConfiguration, RealtimeChannelStatus, RealtimeClient, RealtimeClientStatus,
+    RealtimeServerLogLevel, StatusChanges,
 };
 use wasm_bindgen_test::wasm_bindgen_test as test;
 
@@ -350,11 +355,7 @@ async fn fails_at_once_to_subscribe_to_a_private_channel_no_policy_lets_it_read(
 /// A client of the stack signed in as the `authenticated` role, and its
 /// private channel on `topic`, subscribed.
 async fn private_subscriber(topic: &str) -> (RealtimeClient, supabase_realtime::RealtimeChannel) {
-    let client = client(ANON_KEY);
-    within_wait(client.set_auth(Some(AUTHENTICATED_TOKEN.to_owned()))).await;
-    let channel = client.channel_with(topic, RealtimeChannelConfiguration::new().private(true));
-    within_wait(channel.subscribe()).await.unwrap();
-    (client, channel)
+    authenticated_subscriber(topic, RealtimeChannelConfiguration::new().private(true)).await
 }
 
 #[test]
@@ -387,5 +388,91 @@ async fn delivers_a_broadcast_sent_over_http_on_a_private_channel() {
         .unwrap();
     let message = within_wait(messages.next()).await.unwrap();
     assert_eq!(message.payload(), &BroadcastPayload::Json(json!({"x": 1})));
+    within_wait(receiver.disconnect()).await;
+}
+
+/// A client of the stack signed in as the `authenticated` role, and its
+/// channel on `topic` with `configuration`, subscribed.
+async fn authenticated_subscriber(
+    topic: &str,
+    configuration: RealtimeChannelConfiguration,
+) -> (RealtimeClient, supabase_realtime::RealtimeChannel) {
+    let client = client(ANON_KEY);
+    within_wait(client.set_auth(Some(AUTHENTICATED_TOKEN.to_owned()))).await;
+    let channel = client.channel_with(topic, configuration);
+    within_wait(channel.subscribe()).await.unwrap();
+    (client, channel)
+}
+
+/// The time of the JavaScript host, `ago` in the past: on wasm32
+/// `SystemTime::now()` panics.
+fn host_time_ago(ago: Duration) -> SystemTime {
+    let now = Duration::from_millis(js_sys::Date::now() as u64);
+    UNIX_EPOCH + now.saturating_sub(ago)
+}
+
+/// A topic of its own under `rust-private:`, so that no other run's stored
+/// messages replay into it.
+fn fresh_private_topic(name: &str) -> String {
+    format!("rust-private:web-{name}-{}", js_sys::Date::now() as u64)
+}
+
+/// Stores a broadcast of `note` with `payload` on `topic`, and waits until
+/// the server acknowledges that it stored it.
+async fn store(topic: &str, payload: &serde_json::Value) {
+    let (sender, sending) = authenticated_subscriber(
+        topic,
+        RealtimeChannelConfiguration::new()
+            .private(true)
+            .acknowledges_broadcasts(true),
+    )
+    .await;
+    within_wait(sending.broadcast_with("note", payload, BroadcastOptions::new().persist()))
+        .await
+        .unwrap();
+    within_wait(sender.disconnect()).await;
+}
+
+#[test]
+#[ignore = "needs supabase start"]
+async fn replays_a_stored_broadcast_to_a_channel_that_joins_later() {
+    let topic = fresh_private_topic("replay");
+    let since = host_time_ago(Duration::from_secs(5));
+    store(&topic, &json!({"text": "stored"})).await;
+    let client = client(ANON_KEY);
+    within_wait(client.set_auth(Some(AUTHENTICATED_TOKEN.to_owned()))).await;
+    let channel = client.channel_with(
+        &topic,
+        RealtimeChannelConfiguration::new()
+            .private(true)
+            .replay(BroadcastReplay::since(since).limit(10)),
+    );
+    let mut notes = channel.broadcasts("note");
+    within_wait(channel.subscribe()).await.unwrap();
+    let note = within_wait(notes.next()).await.unwrap();
+    assert_eq!(
+        (note.payload(), note.is_replayed()),
+        (&BroadcastPayload::Json(json!({"text": "stored"})), true)
+    );
+    within_wait(client.disconnect()).await;
+}
+
+#[test]
+#[ignore = "needs supabase start"]
+async fn replays_nothing_to_a_channel_that_joins_without_a_replay_window() {
+    let topic = fresh_private_topic("no-replay");
+    store(&topic, &json!({"text": "stored"})).await;
+    let (receiver, receiving) =
+        authenticated_subscriber(&topic, RealtimeChannelConfiguration::new().private(true)).await;
+    let mut notes = receiving.broadcasts("note");
+    // The server pushes a replay right after its join reply, so a stored
+    // message would come well within a second. The test of the replay above
+    // shows that the server stores the message.
+    let next = notes.next();
+    let replayed = match select(pin!(next), TimeoutFuture::new(1_000)).await {
+        Either::Left((message, _)) => message,
+        Either::Right(_) => None,
+    };
+    assert!(replayed.is_none(), "{replayed:?}");
     within_wait(receiver.disconnect()).await;
 }

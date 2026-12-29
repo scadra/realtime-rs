@@ -1,7 +1,8 @@
 //! Connect, disconnect, status, heartbeats, subscribe, unsubscribe, channel
-//! removal, the access token, broadcasts and private channels, through the
-//! public API, against a real Realtime server: the local stack of
-//! `supabase start`, as supabase-swift's `RealtimeIntegrationTests`.
+//! removal, the access token, broadcasts, private channels, and stored
+//! broadcasts and their replay, through the public API, against a real
+//! Realtime server: the local stack of `supabase start`, as supabase-swift's
+//! `RealtimeIntegrationTests`.
 //!
 //! The tests are ignored by default. To run them:
 //!
@@ -15,14 +16,14 @@
 
 mod common;
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use common::WAIT;
 use serde_json::json;
 use supabase_realtime::{
-    BroadcastPayload, ErrorKind, HeartbeatEvent, RealtimeChannel, RealtimeChannelConfiguration,
-    RealtimeChannelStatus, RealtimeClient, RealtimeClientStatus, RealtimeServerLogLevel,
-    StatusChanges,
+    BroadcastOptions, BroadcastPayload, BroadcastReplay, ErrorKind, HeartbeatEvent,
+    RealtimeChannel, RealtimeChannelConfiguration, RealtimeChannelStatus, RealtimeClient,
+    RealtimeClientStatus, RealtimeServerLogLevel, StatusChanges,
 };
 use tokio::time::timeout;
 
@@ -454,11 +455,7 @@ async fn fails_at_once_to_subscribe_to_a_private_channel_no_policy_lets_it_read(
 /// A client of the stack signed in as the `authenticated` role, and its
 /// private channel on `topic`, subscribed.
 async fn private_subscriber(topic: &str) -> (RealtimeClient, RealtimeChannel) {
-    let client = client(ANON_KEY);
-    client.set_auth(Some(AUTHENTICATED_TOKEN.to_owned())).await;
-    let channel = client.channel_with(topic, RealtimeChannelConfiguration::new().private(true));
-    timeout(WAIT, channel.subscribe()).await.unwrap().unwrap();
-    (client, channel)
+    authenticated_subscriber(topic, RealtimeChannelConfiguration::new().private(true)).await
 }
 
 #[tokio::test]
@@ -493,5 +490,88 @@ async fn delivers_a_broadcast_sent_over_http_on_a_private_channel() {
         .unwrap();
     let message = timeout(WAIT, messages.next()).await.unwrap().unwrap();
     assert_eq!(message.payload(), &BroadcastPayload::Json(json!({"x": 1})));
+    receiver.disconnect().await;
+}
+
+/// A client of the stack signed in as the `authenticated` role, and its
+/// channel on `topic` with `configuration`, subscribed.
+async fn authenticated_subscriber(
+    topic: &str,
+    configuration: RealtimeChannelConfiguration,
+) -> (RealtimeClient, RealtimeChannel) {
+    let client = client(ANON_KEY);
+    client.set_auth(Some(AUTHENTICATED_TOKEN.to_owned())).await;
+    let channel = client.channel_with(topic, configuration);
+    timeout(WAIT, channel.subscribe()).await.unwrap().unwrap();
+    (client, channel)
+}
+
+/// A topic of its own under `rust-private:`, so that no other run's stored
+/// messages replay into it.
+fn fresh_private_topic(name: &str) -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    format!("rust-private:{name}-{nanos}")
+}
+
+/// Stores a broadcast of `note` with `payload` on `topic`, and waits until
+/// the server acknowledges that it stored it.
+async fn store(topic: &str, payload: &serde_json::Value) {
+    let (sender, sending) = authenticated_subscriber(
+        topic,
+        RealtimeChannelConfiguration::new()
+            .private(true)
+            .acknowledges_broadcasts(true),
+    )
+    .await;
+    timeout(
+        WAIT,
+        sending.broadcast_with("note", payload, BroadcastOptions::new().persist()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    sender.disconnect().await;
+}
+
+#[tokio::test]
+#[ignore = "needs supabase start"]
+async fn replays_a_stored_broadcast_to_a_channel_that_joins_later() {
+    let topic = fresh_private_topic("replay");
+    let since = SystemTime::now() - Duration::from_secs(5);
+    store(&topic, &json!({"text": "stored"})).await;
+    let client = client(ANON_KEY);
+    client.set_auth(Some(AUTHENTICATED_TOKEN.to_owned())).await;
+    let channel = client.channel_with(
+        &topic,
+        RealtimeChannelConfiguration::new()
+            .private(true)
+            .replay(BroadcastReplay::since(since).limit(10)),
+    );
+    let mut notes = channel.broadcasts("note");
+    timeout(WAIT, channel.subscribe()).await.unwrap().unwrap();
+    let note = timeout(WAIT, notes.next()).await.unwrap().unwrap();
+    assert_eq!(
+        (note.payload(), note.is_replayed()),
+        (&BroadcastPayload::Json(json!({"text": "stored"})), true)
+    );
+    client.disconnect().await;
+}
+
+#[tokio::test]
+#[ignore = "needs supabase start"]
+async fn replays_nothing_to_a_channel_that_joins_without_a_replay_window() {
+    let topic = fresh_private_topic("no-replay");
+    store(&topic, &json!({"text": "stored"})).await;
+    let (receiver, receiving) =
+        authenticated_subscriber(&topic, RealtimeChannelConfiguration::new().private(true)).await;
+    let mut notes = receiving.broadcasts("note");
+    // The server pushes a replay right after its join reply, so a stored
+    // message would come well within a second. The test of the replay above
+    // shows that the server stores the message.
+    let replayed = timeout(Duration::from_secs(1), notes.next()).await;
+    assert!(replayed.is_err(), "{replayed:?}");
     receiver.disconnect().await;
 }
