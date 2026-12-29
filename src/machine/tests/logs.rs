@@ -238,6 +238,41 @@ fn logs_a_postgres_change_that_does_not_decode_by_its_kind_only() {
 }
 
 #[test]
+fn warns_of_the_echoed_bindings_it_skips_by_their_number_only() {
+    let mut harness = Harness::connected(SocketId(1));
+    harness.handle(subscribe(WaiterId(2)));
+    let logs = logs_of(|| {
+        harness.handle(reply(
+            "1",
+            "ok",
+            json!({"postgres_changes": [
+                {"id": 7, "schema": "public", "table": "todos", "filter": "owner=eq.secret-filter"},
+                {"id": "8", "filter": "owner=eq.secret-filter"},
+            ]}),
+        ))
+    });
+    assert!(
+        logs.contains("WARN Skipped 1 unreadable Postgres bindings in a join reply")
+            && !logs.contains("secret-filter"),
+        "{logs}"
+    );
+}
+
+#[test]
+fn does_not_warn_of_an_echo_it_reads_whole() {
+    let mut harness = Harness::connected(SocketId(1));
+    harness.handle(subscribe(WaiterId(2)));
+    let logs = logs_of(|| {
+        harness.handle(reply(
+            "1",
+            "ok",
+            json!({"postgres_changes": [{"id": 7, "schema": "public"}]}),
+        ))
+    });
+    assert!(!logs.contains("WARN"), "{logs}");
+}
+
+#[test]
 fn logs_a_binary_broadcast_for_a_topic_without_a_channel() {
     let mut harness = Harness::connected(SocketId(1));
     let logs = logs_of(|| {

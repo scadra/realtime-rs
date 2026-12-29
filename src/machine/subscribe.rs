@@ -501,8 +501,8 @@ impl Machine {
 
 /// The bindings the server echoed in the join reply `message`, with their
 /// ids, as supabase-swift's `serverChanges(in:)`: `None` when the reply has
-/// no `postgres_changes`. An entry that does not decode is skipped; a
-/// `postgres_changes` that is not a list fails.
+/// no `postgres_changes`. An entry that does not decode is skipped with a
+/// warning; a `postgres_changes` that is not a list fails.
 fn server_changes(message: &Message) -> Result<Option<Vec<ServerPostgresBinding>>, RealtimeError> {
     let Some(echoed) = message
         .payload
@@ -519,5 +519,11 @@ fn server_changes(message: &Message) -> Result<Option<Vec<ServerPostgresBinding>
         .iter()
         .filter_map(ServerPostgresBinding::from_reply)
         .collect();
+    if bindings.len() < entries.len() {
+        tracing::warn!(
+            "Skipped {} unreadable Postgres bindings in a join reply",
+            entries.len() - bindings.len()
+        );
+    }
     Ok(Some(bindings))
 }
