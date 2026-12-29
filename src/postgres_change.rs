@@ -2,7 +2,11 @@
 //! the `PostgresChangeEvent` and `PostgresJoinConfig` of
 //! `RealtimeJoinConfig.swift`, and `ServerPostgresBinding.swift`.
 
+use std::time::SystemTime;
+
 use serde_json::{Map, Value, json};
+
+use crate::timestamp;
 
 /// The statements a [`PostgresChanges`](crate::PostgresChanges) stream asks
 /// the server for, as supabase-swift's `PostgresChangeEvent`.
@@ -240,6 +244,7 @@ pub struct PostgresChange {
     pub(crate) kind: PostgresChangeKind,
     pub(crate) schema: String,
     pub(crate) table: String,
+    pub(crate) commit_timestamp: SystemTime,
     pub(crate) columns: Vec<PostgresColumn>,
     /// The row after the change. `None` when the server sent none.
     pub(crate) record: Option<PostgresRow>,
@@ -251,7 +256,8 @@ pub struct PostgresChange {
 impl PostgresChange {
     /// Reads the `data` object of a `postgres_changes` message, as
     /// supabase-swift's `PostgresChange(payload:)`. `None` when it has no
-    /// string `type`, `schema` or `table`. A column without a string `name`
+    /// string `type`, `schema` or `table`, or no `commit_timestamp` that
+    /// reads as a time. A column without a string `name`
     /// and `type`, and an error that is not a string, are skipped; a
     /// `columns` or `errors` that is not a list reads as empty, and a
     /// `record` or `old_record` that is not an object as `None`.
@@ -274,6 +280,7 @@ impl PostgresChange {
             kind: PostgresChangeKind::from_wire(text("type")?),
             schema: text("schema")?.to_owned(),
             table: text("table")?.to_owned(),
+            commit_timestamp: timestamp::parse(text("commit_timestamp")?)?,
             columns: list("columns")
                 .filter_map(PostgresColumn::from_data)
                 .collect(),
@@ -299,6 +306,14 @@ impl PostgresChange {
     /// The changed table.
     pub fn table(&self) -> &str {
         &self.table
+    }
+
+    /// When the transaction that made the change committed.
+    ///
+    /// On wasm32 a time before the Unix epoch cannot be held, so a change
+    /// that the server dates before 1970 is dropped there.
+    pub fn commit_timestamp(&self) -> SystemTime {
+        self.commit_timestamp
     }
 
     /// The table's columns, with their Postgres type names.
@@ -380,7 +395,15 @@ mod tests {
     #[cfg(target_arch = "wasm32")]
     use wasm_bindgen_test::wasm_bindgen_test as test;
 
+    use std::time::{Duration, UNIX_EPOCH};
+
     use super::*;
+
+    /// The commit timestamp of the changes under test,
+    /// `2024-01-02T03:04:05Z`.
+    fn timestamp() -> SystemTime {
+        UNIX_EPOCH + Duration::from_secs(1_704_164_645)
+    }
 
     /// The server's echo of an insert binding on `todos`, with id 7.
     fn inserts_on_todos() -> ServerPostgresBinding {
@@ -399,6 +422,7 @@ mod tests {
             kind,
             schema: "public".to_owned(),
             table: "todos".to_owned(),
+            commit_timestamp: timestamp(),
             columns: Vec::new(),
             record: None,
             old_record: None,
@@ -560,7 +584,7 @@ mod tests {
     #[test]
     fn reads_a_change_with_its_kind_schema_table_and_record() {
         let data = json!({
-            "type": "UPDATE", "schema": "public", "table": "todos", "record": {"id": 1}
+            "type": "UPDATE", "commit_timestamp": "2024-01-02T03:04:05Z", "schema": "public", "table": "todos", "record": {"id": 1}
         });
         let change = PostgresChange::from_data(data.as_object().unwrap());
         let record = change
@@ -579,7 +603,7 @@ mod tests {
 
     #[test]
     fn reads_a_change_without_a_record_object() {
-        let data = json!({"type": "DELETE", "schema": "public", "table": "todos", "record": 1});
+        let data = json!({"type": "DELETE", "commit_timestamp": "2024-01-02T03:04:05Z", "schema": "public", "table": "todos", "record": 1});
         let read = PostgresChange::from_data(data.as_object().unwrap());
         assert_eq!(read, Some(change(PostgresChangeKind::Delete)), "{read:?}");
     }
@@ -587,10 +611,10 @@ mod tests {
     #[test]
     fn does_not_read_a_change_without_a_type_schema_or_table() {
         let changes = [
-            json!({"schema": "public", "table": "todos"}),
-            json!({"type": "INSERT", "table": "todos"}),
-            json!({"type": "INSERT", "schema": "public"}),
-            json!({"type": 1, "schema": "public", "table": "todos"}),
+            json!({"commit_timestamp": "2024-01-02T03:04:05Z", "schema": "public", "table": "todos"}),
+            json!({"type": "INSERT", "commit_timestamp": "2024-01-02T03:04:05Z", "table": "todos"}),
+            json!({"type": "INSERT", "commit_timestamp": "2024-01-02T03:04:05Z", "schema": "public"}),
+            json!({"type": 1, "commit_timestamp": "2024-01-02T03:04:05Z", "schema": "public", "table": "todos"}),
         ]
         .map(|data| PostgresChange::from_data(data.as_object().unwrap()));
         assert_eq!(changes, [const { None }; 4], "{changes:?}");
@@ -619,8 +643,7 @@ mod tests {
 
     #[test]
     fn reads_the_columns_of_a_row() {
-        let data =
-            json!({"type": "INSERT", "schema": "public", "table": "todos", "record": {"id": 1}});
+        let data = json!({"type": "INSERT", "commit_timestamp": "2024-01-02T03:04:05Z", "schema": "public", "table": "todos", "record": {"id": 1}});
         let change = PostgresChange::from_data(data.as_object().unwrap()).unwrap();
         let row = change.record().unwrap();
         assert_eq!(
@@ -640,6 +663,7 @@ mod tests {
     fn reads_the_old_record_columns_and_errors_of_a_change() {
         let change = read(json!({
             "type": "UPDATE",
+            "commit_timestamp": "2024-01-02T03:04:05Z",
             "schema": "public",
             "table": "todos",
             "columns": [{"name": "id", "type": "int8"}, {"name": "title", "type": "text"}],
@@ -669,13 +693,13 @@ mod tests {
     #[test]
     fn reads_no_old_record_columns_or_errors_when_the_server_sent_none() {
         let changes = [
-            json!({"type": "INSERT", "schema": "public", "table": "todos"}),
+            json!({"type": "INSERT", "commit_timestamp": "2024-01-02T03:04:05Z", "schema": "public", "table": "todos"}),
             json!({
-                "type": "INSERT", "schema": "public", "table": "todos",
+                "type": "INSERT", "commit_timestamp": "2024-01-02T03:04:05Z", "schema": "public", "table": "todos",
                 "columns": null, "old_record": null, "errors": null,
             }),
             json!({
-                "type": "INSERT", "schema": "public", "table": "todos",
+                "type": "INSERT", "commit_timestamp": "2024-01-02T03:04:05Z", "schema": "public", "table": "todos",
                 "columns": {"name": "id"}, "old_record": [1], "errors": "Error 401",
             }),
         ]
@@ -695,6 +719,7 @@ mod tests {
     fn skips_a_column_without_a_string_name_and_type() {
         let change = read(json!({
             "type": "INSERT",
+            "commit_timestamp": "2024-01-02T03:04:05Z",
             "schema": "public",
             "table": "todos",
             "columns": [
@@ -713,8 +738,38 @@ mod tests {
     #[test]
     fn skips_an_error_that_is_not_a_string() {
         let change = read(json!({
-            "type": "INSERT", "schema": "public", "table": "todos", "errors": [1, "Error 401", null],
+            "type": "INSERT", "commit_timestamp": "2024-01-02T03:04:05Z", "schema": "public", "table": "todos", "errors": [1, "Error 401", null],
         }));
         assert_eq!(change.errors(), ["Error 401"], "{change:?}");
+    }
+
+    #[test]
+    fn reads_the_commit_timestamp_of_a_change() {
+        let change = read(json!({
+            "type": "INSERT",
+            "commit_timestamp": "2024-01-02T03:04:05.5+00:00",
+            "schema": "public",
+            "table": "todos",
+        }));
+        assert_eq!(
+            change.commit_timestamp(),
+            timestamp() + Duration::from_millis(500),
+            "{change:?}"
+        );
+    }
+
+    #[test]
+    fn does_not_read_a_change_without_a_readable_commit_timestamp() {
+        let changes = [
+            json!({"type": "INSERT", "schema": "public", "table": "todos"}),
+            json!({"type": "INSERT", "commit_timestamp": null, "schema": "public", "table": "todos"}),
+            json!({"type": "INSERT", "commit_timestamp": 1, "schema": "public", "table": "todos"}),
+            json!({
+                "type": "INSERT", "commit_timestamp": "2024-01-02 03:04:05", "schema": "public",
+                "table": "todos",
+            }),
+        ]
+        .map(|data| PostgresChange::from_data(data.as_object().unwrap()));
+        assert_eq!(changes, [const { None }; 4], "{changes:?}");
     }
 }

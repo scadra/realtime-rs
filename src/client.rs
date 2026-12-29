@@ -1040,7 +1040,7 @@ mod tests {
     /// An insert into `todos` that the server matched to its echo of
     /// [`todo_inserts`].
     fn todo_insert() -> Delivery {
-        let data = serde_json::json!({"type": "INSERT", "schema": "public", "table": "todos"});
+        let data = serde_json::json!({"type": "INSERT", "commit_timestamp": "2024-01-02T03:04:05Z", "schema": "public", "table": "todos"});
         Delivery::PostgresChange {
             change: PostgresChange::from_data(data.as_object().unwrap()).unwrap(),
             matched: vec![crate::postgres_change::ServerPostgresBinding {

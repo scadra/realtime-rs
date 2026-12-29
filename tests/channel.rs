@@ -1713,7 +1713,7 @@ async fn postgres_insert(socket: &mut ServerSocket, ids: Value, table: &str, id:
         "postgres_changes",
         {
             "ids": ids,
-            "data": {"type": "INSERT", "schema": "public", "table": table, "record": {"id": id}},
+            "data": {"type": "INSERT", "commit_timestamp": "2024-01-02T03:04:05Z", "schema": "public", "table": table, "record": {"id": id}},
         }
     ]);
     socket
@@ -1854,6 +1854,7 @@ async fn streams_the_old_record_columns_and_errors_of_a_postgres_change() {
             "ids": [7],
             "data": {
                 "type": "UPDATE",
+                "commit_timestamp": "2024-01-02T03:04:05Z",
                 "schema": "public",
                 "table": "todos",
                 "columns": [{"name": "id", "type": "int8"}],
@@ -1872,12 +1873,14 @@ async fn streams_the_old_record_columns_and_errors_of_a_postgres_change() {
     assert_eq!(
         (
             change.kind(),
+            change.commit_timestamp(),
             column.map(|column| (column.name(), column.type_name())),
             change.old_record().and_then(|row| row.get("id")),
             change.errors(),
         ),
         (
             &PostgresChangeKind::Update,
+            std::time::UNIX_EPOCH + Duration::from_secs(1_704_164_645),
             Some(("id", "int8")),
             Some(&json!(1)),
             &["Error 401: Unauthorized".to_owned()][..],

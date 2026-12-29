@@ -70,14 +70,14 @@ fn insert(ids: Value) -> Event {
         "postgres_changes",
         json!({
             "ids": ids,
-            "data": {"type": "INSERT", "schema": "public", "table": "todos", "record": {"id": 1}},
+            "data": {"type": "INSERT", "commit_timestamp": "2024-01-02T03:04:05Z", "schema": "public", "table": "todos", "record": {"id": 1}},
         }),
     )
 }
 
 /// The insert of [`insert`] as a change.
 fn inserted() -> PostgresChange {
-    let data = json!({"type": "INSERT", "schema": "public", "table": "todos", "record": {"id": 1}});
+    let data = json!({"type": "INSERT", "commit_timestamp": "2024-01-02T03:04:05Z", "schema": "public", "table": "todos", "record": {"id": 1}});
     PostgresChange::from_data(data.as_object().expect("the data is an object"))
         .expect("the change decodes")
 }
@@ -230,7 +230,9 @@ fn drops_a_change_that_does_not_decode() {
     let frames = [
         json!({"ids": [7]}),
         json!({"ids": [7], "data": "not an object"}),
-        json!({"ids": [7], "data": {"schema": "public", "table": "todos"}}),
+        json!({"ids": [7], "data": {
+            "commit_timestamp": "2024-01-02T03:04:05Z", "schema": "public", "table": "todos",
+        }}),
     ]
     .map(|payload| harness.handle(server_message(None, None, "postgres_changes", payload)));
     assert_eq!(frames, [vec![], vec![], vec![]]);
@@ -281,4 +283,17 @@ fn keeps_the_echoed_bindings_of_a_late_join_reply() {
             }
         )]
     );
+}
+
+#[test]
+fn drops_a_change_without_a_readable_commit_timestamp() {
+    let mut harness = subscribed_with(json!([echoed_todo_inserts()]));
+    let frames = [
+        json!({"ids": [7], "data": {"type": "INSERT", "schema": "public", "table": "todos"}}),
+        json!({"ids": [7], "data": {
+            "type": "INSERT", "commit_timestamp": "yesterday", "schema": "public", "table": "todos",
+        }}),
+    ]
+    .map(|payload| harness.handle(server_message(None, None, "postgres_changes", payload)));
+    assert_eq!(frames, [vec![], vec![]]);
 }

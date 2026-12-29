@@ -56,6 +56,7 @@ mod postgres_change;
 mod protocol;
 mod shell;
 mod status;
+mod timestamp;
 mod transport;
 
 pub use broadcast::{BroadcastEvent, BroadcastMessage, BroadcastPayload, TypedBroadcastMessage};
