@@ -131,6 +131,13 @@ where
     T::EVENT
 }
 
+/// Whether `meta` marks a broadcast replayed: its `replayed` is `true`.
+fn is_replayed(meta: Option<&Map<String, Value>>) -> bool {
+    meta.and_then(|meta| meta.get("replayed"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
 /// A message sent to a channel with broadcast, from
 /// [`RealtimeChannel::broadcasts`](crate::RealtimeChannel::broadcasts).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -157,11 +164,7 @@ impl BroadcastMessage {
         let Some(Value::String(event)) = payload.remove("event") else {
             return None;
         };
-        let replayed = payload
-            .get("meta")
-            .and_then(|meta| meta.get("replayed"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        let replayed = is_replayed(payload.get("meta").and_then(Value::as_object));
         Some(BroadcastMessage {
             event,
             payload: BroadcastPayload::Json(payload.remove("payload").unwrap_or(Value::Null)),
@@ -177,7 +180,7 @@ impl BroadcastMessage {
                 FramePayload::Json(object) => BroadcastPayload::Json(Value::Object(object)),
                 FramePayload::Binary(bytes) => BroadcastPayload::Binary(bytes),
             },
-            replayed: false,
+            replayed: is_replayed(broadcast.meta.as_ref()),
         }
     }
 

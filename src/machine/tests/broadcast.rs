@@ -1,6 +1,6 @@
 //! Broadcasts the server sends to a channel.
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::{CHANNEL, Harness, server_message};
 use crate::{
@@ -164,6 +164,7 @@ fn binary_broadcast(topic: &str, event: &str, payload: Value) -> Event {
         topic: topic.to_owned(),
         event: event.to_owned(),
         payload: FramePayload::Json(payload),
+        meta: None,
     })
 }
 
@@ -190,6 +191,27 @@ fn drops_a_binary_broadcast_for_a_topic_without_a_channel() {
 }
 
 #[test]
+fn marks_a_binary_broadcast_the_server_replayed() {
+    let mut harness = Harness::subscribed(SocketId(1));
+    assert_eq!(
+        harness.handle(Event::BinaryBroadcastReceived(DecodedBroadcast {
+            topic: super::WIRE_TOPIC.to_owned(),
+            event: "frame".to_owned(),
+            payload: FramePayload::Binary(vec![1]),
+            meta: Some(Map::from_iter([("replayed".to_owned(), Value::Bool(true))])),
+        })),
+        [Effect::Deliver(
+            CHANNEL,
+            Delivery::Broadcast(BroadcastMessage {
+                event: "frame".to_owned(),
+                payload: BroadcastPayload::Binary(vec![1]),
+                replayed: true,
+            })
+        )]
+    );
+}
+
+#[test]
 fn delivers_the_raw_bytes_of_a_binary_broadcast() {
     let mut harness = Harness::subscribed(SocketId(1));
     assert_eq!(
@@ -197,6 +219,7 @@ fn delivers_the_raw_bytes_of_a_binary_broadcast() {
             topic: super::WIRE_TOPIC.to_owned(),
             event: "frame".to_owned(),
             payload: FramePayload::Binary(vec![1, 2, 3]),
+            meta: None,
         })),
         [Effect::Deliver(
             CHANNEL,

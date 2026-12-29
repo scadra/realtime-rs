@@ -46,6 +46,9 @@ pub(crate) struct DecodedBroadcast {
     pub(crate) topic: String,
     pub(crate) event: String,
     pub(crate) payload: FramePayload,
+    /// The frame metadata, such as `{"replayed": true}`. `None` when the
+    /// frame has none.
+    pub(crate) meta: Option<Map<String, Value>>,
 }
 
 /// Encodes a broadcast push, with `metadata` when there is some. A header
@@ -100,8 +103,8 @@ pub(crate) fn encode_broadcast_push(
     Ok(frame)
 }
 
-/// Decodes a broadcast the server sent. The metadata must be a JSON object,
-/// which is not kept yet.
+/// Decodes a broadcast the server sent. The metadata, when there is some,
+/// must be a JSON object.
 pub(crate) fn decode_binary(frame: &[u8]) -> Result<DecodedBroadcast, DecodeError> {
     let error = |message: &str| DecodeError(message.to_owned());
     let [kind, topic_len, event_len, meta_len, encoding, ..] = *frame else {
@@ -137,9 +140,11 @@ pub(crate) fn decode_binary(frame: &[u8]) -> Result<DecodedBroadcast, DecodeErro
         std::str::from_utf8(topic).map_err(|_| error("Failed to decode topic as UTF-8."))?;
     let event =
         std::str::from_utf8(event).map_err(|_| error("Failed to decode event as UTF-8."))?;
-    if !meta.is_empty() {
-        json_object(meta, "metadata")?;
-    }
+    let meta = if meta.is_empty() {
+        None
+    } else {
+        Some(json_object(meta, "metadata")?)
+    };
     let payload = if encoding == ENCODING_JSON {
         FramePayload::Json(json_object(payload, "payload")?)
     } else {
@@ -149,6 +154,7 @@ pub(crate) fn decode_binary(frame: &[u8]) -> Result<DecodedBroadcast, DecodeErro
         topic: topic.to_owned(),
         event: event.to_owned(),
         payload,
+        meta,
     })
 }
 
@@ -327,6 +333,7 @@ mod tests {
                 topic: "realtime:test".into(),
                 event: "my_event".into(),
                 payload: FramePayload::Json(object(json!({"count": 42}))),
+                meta: None,
             }
         );
     }
@@ -346,6 +353,15 @@ mod tests {
         assert_eq!(
             decode_binary(&frame).unwrap().payload,
             FramePayload::Binary(vec![0x01])
+        );
+    }
+
+    #[test]
+    fn keeps_the_metadata_of_a_broadcast() {
+        let frame = server_frame("t", "e", br#"{"replayed":true}"#, 0, b"");
+        assert_eq!(
+            decode_binary(&frame).unwrap().meta,
+            Some(object(json!({"replayed": true})))
         );
     }
 
