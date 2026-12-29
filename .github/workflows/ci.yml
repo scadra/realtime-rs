@@ -262,7 +262,11 @@ jobs:
       - name: Run the live tests on wasm32 in Node
         run: cargo test --target wasm32-unknown-unknown --all-features --test web -- --include-ignored
 
+      # The runner stops a headless browser suite after 20 seconds by default,
+      # and the waits of the Postgres changes tests outlast that.
       - name: Run the live tests on wasm32 in Chrome
+        env:
+          WASM_BINDGEN_TEST_TIMEOUT: 120
         run: >-
           WASM_BINDGEN_USE_BROWSER=1 CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver"
           cargo test --target wasm32-unknown-unknown --all-features --test web -- --include-ignored

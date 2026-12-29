@@ -33,7 +33,9 @@ WASM_BINDGEN_USE_BROWSER=1 cargo test --target wasm32-unknown-unknown --lib --te
 
 The browser run needs Chrome and the chromedriver of its version, on the
 `PATH` or in `CHROMEDRIVER`. With the stack started, `tests/web.rs` runs the
-live tests on wasm32: add `--test web -- --include-ignored`.
+live tests on wasm32: add `--test web -- --include-ignored`. In a browser,
+the runner stops the whole suite after 20 seconds by default, which the live
+tests outlast: set `WASM_BINDGEN_TEST_TIMEOUT=120`, as CI does.
 
 ## Before you open a PR
 

@@ -1,16 +1,20 @@
 //! Connect, disconnect, heartbeats, subscribe, unsubscribe, channel removal,
-//! the access token, broadcasts, private channels, and stored broadcasts and
-//! their replay through the public API on wasm32, over the default
-//! transport, against the local stack of `supabase start`. They run in Node
-//! and in a headless browser.
+//! the access token, broadcasts, private channels, stored broadcasts and
+//! their replay, and Postgres changes through the public API on wasm32, over
+//! the default transport, against the local stack of `supabase start`. They
+//! run in Node and in a headless browser.
 //!
 //! The tests are ignored by default. To run them, start the stack as
 //! `tests/live.rs` says, then:
 //!
 //! ```sh
 //! cargo test --target wasm32-unknown-unknown --test web -- --include-ignored
-//! WASM_BINDGEN_USE_BROWSER=1 cargo test --target wasm32-unknown-unknown --test web -- --include-ignored
+//! WASM_BINDGEN_USE_BROWSER=1 WASM_BINDGEN_TEST_TIMEOUT=120 cargo test --target wasm32-unknown-unknown --test web -- --include-ignored
 //! ```
+//!
+//! In a browser, the runner stops the whole suite after 20 seconds by
+//! default, which these tests outlast, so the second command sets
+//! `WASM_BINDGEN_TEST_TIMEOUT` to 120 seconds, as CI does.
 
 // These tests open sockets through a JavaScript host, which only wasm32 has.
 #![cfg(target_arch = "wasm32")]
@@ -25,7 +29,8 @@ use futures_util::future::{Either, select};
 use gloo_timers::future::TimeoutFuture;
 use serde_json::json;
 use supabase_realtime::{
-    BroadcastOptions, BroadcastPayload, BroadcastReplay, ErrorKind, HeartbeatEvent,
+    BroadcastOptions, BroadcastPayload, BroadcastReplay, ErrorKind, HeartbeatEvent, PostgresChange,
+    PostgresChangeEvent, PostgresChangeKind, PostgresChanges, PostgresChangesOptions,
     RealtimeChannelConfiguration, RealtimeChannelStatus, RealtimeClient, RealtimeClientStatus,
     RealtimeServerLogLevel, StatusChanges,
 };
@@ -52,12 +57,17 @@ const ANON_KEY: &str = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmF
 /// `tests/supabase/migrations` let read and write `rust-private:` topics.
 const AUTHENTICATED_TOKEN: &str = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6ImF1dGhlbnRpY2F0ZWQiLCJleHAiOjE5ODM4MTI5OTZ9.ngx5ly2-mJLWvnIJcN0TidZYlRiVjae76Jt30y4MhJA";
 
-/// The Realtime URL of the stack: `SUPABASE_URL` at build time when set,
-/// else the CLI's default API port. The JavaScript host has no environment
-/// to read.
-fn realtime_url() -> String {
+/// The API URL of the stack: `SUPABASE_URL` at build time when set, else
+/// the CLI's default API port. The JavaScript host has no environment to
+/// read.
+fn api_url() -> String {
     let api = option_env!("SUPABASE_URL").unwrap_or("http://127.0.0.1:54321");
-    format!("{}/realtime/v1", api.trim_end_matches('/'))
+    api.trim_end_matches('/').to_owned()
+}
+
+/// The Realtime URL of the stack.
+fn realtime_url() -> String {
+    format!("{}/realtime/v1", api_url())
 }
 
 /// A client of the stack with `key`.
@@ -475,4 +485,209 @@ async fn replays_nothing_to_a_channel_that_joins_without_a_replay_window() {
     };
     assert!(replayed.is_none(), "{replayed:?}");
     within_wait(receiver.disconnect()).await;
+}
+
+/// An id of its own for a row of `rust_postgres_changes`, so that no other
+/// run's changes match it, in Node or in the browser.
+fn fresh_row_id(name: &str) -> String {
+    let random = (js_sys::Math::random() * 1e9) as u64;
+    format!("rust-web-{name}-{}-{random}", js_sys::Date::now() as u64)
+}
+
+/// Sends `body` with `method` to `rust_postgres_changes` through PostgREST,
+/// with the query `query` and the `Prefer` header `prefer`, as anon, and
+/// checks that PostgREST accepted it. reqwest sends it through the `fetch`
+/// of the JavaScript host.
+async fn write_rows(
+    method: reqwest::Method,
+    query: &str,
+    body: Option<serde_json::Value>,
+    prefer: Option<&str>,
+) {
+    let url = format!("{}/rest/v1/rust_postgres_changes{query}", api_url());
+    let mut request = reqwest::Client::new()
+        .request(method, url)
+        .header("apikey", ANON_KEY)
+        .bearer_auth(ANON_KEY);
+    if let Some(body) = body {
+        request = request
+            .header("Content-Type", "application/json")
+            .body(body.to_string());
+    }
+    if let Some(prefer) = prefer {
+        request = request.header("Prefer", prefer);
+    }
+    let response = within_wait(request.send()).await.unwrap();
+    let status = response.status();
+    assert!(status.is_success(), "{status}: {:?}", response.text().await);
+}
+
+/// Inserts the row `id` with `value`.
+async fn insert_row(id: &str, value: &str) {
+    write_rows(
+        reqwest::Method::POST,
+        "",
+        Some(json!({"id": id, "value": value})),
+        None,
+    )
+    .await;
+}
+
+/// Sets the value of the row `id` to `value`.
+async fn update_row(id: &str, value: &str) {
+    write_rows(
+        reqwest::Method::PATCH,
+        &format!("?id=eq.{id}"),
+        Some(json!({"value": value})),
+        None,
+    )
+    .await;
+}
+
+/// Deletes the row `id`.
+async fn delete_row(id: &str) {
+    write_rows(reqwest::Method::DELETE, &format!("?id=eq.{id}"), None, None).await;
+}
+
+/// The id of the row of `change`: of its record, or of its old record for
+/// a delete.
+fn row_id(change: &PostgresChange) -> Option<&str> {
+    [change.record(), change.old_record()]
+        .into_iter()
+        .flatten()
+        .find_map(|row| row.get("id")?.as_str())
+}
+
+/// How long the server may take to start sending the changes of a new
+/// join, in milliseconds. supabase-swift waits up to 10 seconds for the server's
+/// report that the changes are ready; this wait also holds the round trips
+/// of the probe rows over PostgREST, and the start of the change data
+/// capture of a fresh tenant on CI, so it is twice as long.
+const READY_WAIT_MILLIS: u32 = 20_000;
+
+/// Waits until the server sends the changes of `changes`: upserts the row
+/// `probe` every 500 milliseconds until a change of it comes, for at most
+/// [`READY_WAIT_MILLIS`]. The server sends no change before it set up the
+/// join's bindings.
+async fn wait_for_changes(changes: &mut PostgresChanges, probe: &str) {
+    let ready = async {
+        for attempt in 0.. {
+            write_rows(
+                reqwest::Method::POST,
+                "",
+                Some(json!({"id": probe, "value": attempt.to_string()})),
+                Some("resolution=merge-duplicates"),
+            )
+            .await;
+            let mut deadline = TimeoutFuture::new(500);
+            while let Either::Left((change, _)) = select(pin!(changes.next()), &mut deadline).await
+            {
+                if row_id(&change.unwrap()) == Some(probe) {
+                    return;
+                }
+            }
+        }
+    };
+    match select(pin!(ready), TimeoutFuture::new(READY_WAIT_MILLIS)).await {
+        Either::Left(((), _)) => {}
+        Either::Right(_) => panic!("no change of {probe} came within {READY_WAIT_MILLIS} ms"),
+    }
+}
+
+/// The next change of `changes` of the row `id`, after the changes of
+/// other rows.
+async fn next_change_of(changes: &mut PostgresChanges, id: &str) -> PostgresChange {
+    loop {
+        let change = within_wait(changes.next()).await.unwrap();
+        if row_id(&change) == Some(id) {
+            return change;
+        }
+    }
+}
+
+/// Every event on `public.rust_postgres_changes`.
+fn every_row_change() -> PostgresChangesOptions {
+    PostgresChangesOptions::new().table("rust_postgres_changes")
+}
+
+#[test]
+#[ignore = "needs supabase start"]
+async fn streams_the_insert_update_and_delete_of_a_row_in_order() {
+    let client = client(ANON_KEY);
+    let channel = client.channel("postgres-all");
+    let mut changes = channel.postgres_changes(every_row_change());
+    within_wait(channel.subscribe()).await.unwrap();
+    wait_for_changes(&mut changes, &fresh_row_id("probe")).await;
+    let id = fresh_row_id("all");
+    insert_row(&id, "inserted").await;
+    update_row(&id, "updated").await;
+    delete_row(&id).await;
+    let mut received = Vec::new();
+    for _ in 0..3 {
+        received.push(next_change_of(&mut changes, &id).await);
+    }
+    let value = |change: &PostgresChange| {
+        change
+            .record()
+            .and_then(|row| row.get("value")?.as_str().map(str::to_owned))
+    };
+    let deleted = &received[2];
+    assert_eq!(
+        (
+            received
+                .iter()
+                .map(PostgresChange::kind)
+                .collect::<Vec<_>>(),
+            value(&received[0]),
+            value(&received[1]),
+            deleted.record().is_none_or(|row| row.as_json().is_empty()),
+            deleted.old_record().and_then(|row| row.get("id")),
+            received
+                .iter()
+                .all(|change| change.table() == "rust_postgres_changes"
+                    && change.errors().is_empty()),
+        ),
+        (
+            vec![
+                &PostgresChangeKind::Insert,
+                &PostgresChangeKind::Update,
+                &PostgresChangeKind::Delete,
+            ],
+            Some("inserted".to_owned()),
+            Some("updated".to_owned()),
+            true,
+            Some(&json!(id)),
+            true,
+        ),
+        "{received:?}"
+    );
+    within_wait(client.disconnect()).await;
+}
+
+#[test]
+#[ignore = "needs supabase start"]
+async fn streams_only_the_rows_its_filter_matches() {
+    let client = client(ANON_KEY);
+    let channel = client.channel("postgres-filter");
+    let wanted = fresh_row_id("wanted");
+    let other = fresh_row_id("other");
+    let mut filtered = channel.postgres_changes(
+        every_row_change()
+            .event(PostgresChangeEvent::Insert)
+            .filter(format!("id=eq.{wanted}")),
+    );
+    // The filtered stream sees no probe row, so a second one tells when the
+    // server sends the changes.
+    let mut every = channel.postgres_changes(every_row_change());
+    within_wait(channel.subscribe()).await.unwrap();
+    wait_for_changes(&mut every, &fresh_row_id("probe")).await;
+    insert_row(&other, "not filtered").await;
+    insert_row(&wanted, "filtered").await;
+    let change = within_wait(filtered.next()).await.unwrap();
+    assert_eq!(
+        (change.kind(), row_id(&change)),
+        (&PostgresChangeKind::Insert, Some(wanted.as_str())),
+        "{change:?}"
+    );
+    within_wait(client.disconnect()).await;
 }
