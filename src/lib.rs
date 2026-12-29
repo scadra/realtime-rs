@@ -13,10 +13,10 @@
 //! the server to acknowledge each broadcast it sends. It also sends broadcasts
 //! over HTTP with [`RealtimeChannel::http_send`], with no socket, and on a
 //! private channel asks the server to store a broadcast with
-//! [`BroadcastOptions`]. On wasm32 it
-//! opens its sockets through the WebSocket of its JavaScript host: a browser, a
-//! web worker, Deno, or Node 22 and later. The roadmap to 0.1.0 lists the work
-//! in order.
+//! [`BroadcastOptions`], which a channel that joins later asks the server to
+//! replay with [`BroadcastReplay`]. On wasm32 it opens its sockets through the
+//! WebSocket of its JavaScript host: a browser, a web worker, Deno, or Node 22
+//! and later. The roadmap to 0.1.0 lists the work in order.
 //!
 //! ## Design
 //!
