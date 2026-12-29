@@ -698,17 +698,6 @@ async fn wait_for_changes(changes: &mut PostgresChanges, probe: &str) {
     timeout(READY_WAIT, ready).await.unwrap();
 }
 
-/// The next change of `changes` of the row `id`, after the changes of
-/// other rows.
-async fn next_change_of(changes: &mut PostgresChanges, id: &str) -> PostgresChange {
-    loop {
-        let change = timeout(WAIT, changes.next()).await.unwrap().unwrap();
-        if row_id(&change) == Some(id) {
-            return change;
-        }
-    }
-}
-
 /// Every event on `public.rust_postgres_changes`.
 fn every_row_change() -> PostgresChangesOptions {
     PostgresChangesOptions::new().table("rust_postgres_changes")
@@ -727,9 +716,16 @@ async fn streams_the_insert_update_and_delete_of_a_row_in_order() {
     update_row(&id, "updated").await;
     delete_row(&id).await;
     let mut received = Vec::new();
-    for _ in 0..3 {
-        received.push(next_change_of(&mut changes, &id).await);
-    }
+    let _ = timeout(WAIT, async {
+        while received.len() < 3 {
+            let change = changes.next().await.unwrap();
+            if row_id(&change) == Some(id.as_str()) {
+                received.push(change);
+            }
+        }
+    })
+    .await;
+    assert_eq!(received.len(), 3, "{received:?}");
     let value = |change: &PostgresChange| {
         change
             .record()
