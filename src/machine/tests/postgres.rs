@@ -354,3 +354,23 @@ fn keeps_the_previous_echo_for_a_reply_without_a_list() {
     )];
     assert_eq!(replies, [delivered.clone(), delivered]);
 }
+
+#[test]
+fn accepts_an_echoed_event_it_does_not_know() {
+    let mut harness = subscribed_with(json!([
+        {"id": 7, "event": "TRUNCATE", "schema": "public", "table": "todos"},
+    ]));
+    assert_eq!(
+        harness.handle(insert(json!([7]))),
+        [Effect::Deliver(
+            CHANNEL,
+            Delivery::PostgresChange {
+                change: inserted(),
+                matched: vec![ServerPostgresBinding {
+                    event: Some("TRUNCATE".to_owned()),
+                    ..todo_inserts_binding()
+                }],
+            }
+        )]
+    );
+}

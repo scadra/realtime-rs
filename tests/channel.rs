@@ -9,7 +9,7 @@ mod common;
 use std::time::Duration;
 
 use common::{Server, ServerSocket, WAIT, read_binary, read_close, read_text};
-use futures_util::SinkExt;
+use futures_util::{FutureExt, SinkExt};
 use serde_json::{Value, json};
 use supabase_realtime::{
     BroadcastEvent, BroadcastOptions, BroadcastPayload, ErrorKind, PostgresChangeEvent,
@@ -1885,6 +1885,32 @@ async fn streams_the_old_record_columns_and_errors_of_a_postgres_change() {
             Some(&json!(1)),
             &["Error 401: Unauthorized".to_owned()][..],
         ),
+        "{change:?}"
+    );
+}
+
+#[tokio::test]
+async fn hands_a_change_to_the_stream_its_kind_fits_for_an_echoed_event_it_does_not_know() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let mut updates = channel.postgres_changes(
+        PostgresChangesOptions::new()
+            .event(PostgresChangeEvent::Update)
+            .table("todos"),
+    );
+    let mut inserts = channel.postgres_changes(todo_inserts());
+    let echoed = json!({"postgres_changes": [
+        {"id": 7, "event": "TRUNCATE", "schema": "public", "table": "todos"},
+    ]});
+    let (subscribed, mut socket) =
+        tokio::join!(channel.subscribe(), accept_and_echo(&server, echoed));
+    subscribed.unwrap();
+    postgres_insert(&mut socket, json!([7]), "todos", 1).await;
+    let change = timeout(WAIT, inserts.next()).await.unwrap().unwrap();
+    assert_eq!(
+        (change.kind(), updates.next().now_or_never()),
+        (&PostgresChangeKind::Insert, None),
         "{change:?}"
     );
 }
