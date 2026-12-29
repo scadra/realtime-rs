@@ -199,6 +199,45 @@ fn logs_a_broadcast_without_an_event() {
 }
 
 #[test]
+fn logs_a_postgres_change_without_data() {
+    let mut harness = Harness::subscribed(SocketId(1));
+    let logs = logs_of(|| {
+        harness.handle(server_message(
+            None,
+            None,
+            "postgres_changes",
+            json!({"ids": [7]}),
+        ))
+    });
+    assert!(
+        logs.contains("DEBUG Expected \"data\" key in message payload."),
+        "{logs}"
+    );
+}
+
+#[test]
+fn logs_a_postgres_change_that_does_not_decode_by_its_kind_only() {
+    let mut harness = Harness::subscribed(SocketId(1));
+    let payloads = [
+        json!({"ids": [7], "data": "secret-row-value"}),
+        json!({"ids": [7], "data": {
+            "type": "INSERT", "schema": "public", "table": "todos",
+            "record": {"password": "secret-row-value"},
+        }}),
+    ];
+    let logs = payloads.map(|payload| {
+        logs_of(|| harness.handle(server_message(None, None, "postgres_changes", payload)))
+    });
+    assert!(
+        logs.iter().all(|logs| {
+            logs.contains("DEBUG Dropping a Postgres change on 'room:lobby': Decoding")
+                && !logs.contains("secret-row-value")
+        }),
+        "{logs:?}"
+    );
+}
+
+#[test]
 fn logs_a_binary_broadcast_for_a_topic_without_a_channel() {
     let mut harness = Harness::connected(SocketId(1));
     let logs = logs_of(|| {

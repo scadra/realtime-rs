@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use super::{ChannelId, Delivery, Effect, Machine};
 use crate::{
-    BroadcastMessage, PostgresChange,
+    BroadcastMessage, ErrorKind, PostgresChange,
     protocol::{DecodedBroadcast, Message},
 };
 
@@ -68,14 +68,19 @@ impl Machine {
 
     /// Delivers the Postgres change `message` with the bindings the server
     /// echoed whose ids it names, as supabase-swift's
-    /// `receivePostgresChange`. A change that does not decode is dropped.
+    /// `receivePostgresChange`. A change without `data`, or that does not
+    /// decode, is dropped with a log line that holds no value of the row.
     fn receive_postgres_change(&self, message: &Message, channel: ChannelId) -> Vec<Effect> {
-        let Some(change) = message
-            .payload
-            .get("data")
-            .and_then(Value::as_object)
-            .and_then(PostgresChange::from_data)
-        else {
+        let Some(data) = message.payload.get("data") else {
+            tracing::debug!("Expected \"data\" key in message payload.");
+            return Vec::new();
+        };
+        let Some(change) = data.as_object().and_then(PostgresChange::from_data) else {
+            tracing::debug!(
+                "Dropping a Postgres change on '{}': {:?}",
+                super::topic(&message.topic),
+                ErrorKind::Decoding
+            );
             return Vec::new();
         };
         let ids: Vec<i64> = message
