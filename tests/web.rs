@@ -619,13 +619,15 @@ async fn streams_the_insert_update_and_delete_of_a_row_in_order() {
     within_wait(channel.subscribe()).await.unwrap();
     wait_for_changes(&mut changes, &fresh_row_id("probe")).await;
     let id = fresh_row_id("all");
+    // Under row level security the server checks an insert or an update
+    // against the row as it is when it reads the change, so a row deleted
+    // by then hides them: each write waits for its change.
     insert_row(&id, "inserted").await;
+    let inserted = next_change_of(&mut changes, &id).await;
     update_row(&id, "updated").await;
+    let updated = next_change_of(&mut changes, &id).await;
     delete_row(&id).await;
-    let mut received = Vec::new();
-    for _ in 0..3 {
-        received.push(next_change_of(&mut changes, &id).await);
-    }
+    let received = [inserted, updated, next_change_of(&mut changes, &id).await];
     let value = |change: &PostgresChange| {
         change
             .record()
