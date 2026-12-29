@@ -1828,3 +1828,60 @@ async fn ends_at_once_the_postgres_changes_asked_of_a_removed_channel() {
         None
     );
 }
+
+#[tokio::test]
+async fn streams_the_old_record_columns_and_errors_of_a_postgres_change() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let mut updates = channel.postgres_changes(
+        PostgresChangesOptions::new()
+            .event(PostgresChangeEvent::Update)
+            .table("todos"),
+    );
+    let echoed = json!({"postgres_changes": [
+        {"id": 7, "event": "UPDATE", "schema": "public", "table": "todos"},
+    ]});
+    let (subscribed, mut socket) =
+        tokio::join!(channel.subscribe(), accept_and_echo(&server, echoed));
+    subscribed.unwrap();
+    let message = json!([
+        null,
+        null,
+        "realtime:room:lobby",
+        "postgres_changes",
+        {
+            "ids": [7],
+            "data": {
+                "type": "UPDATE",
+                "schema": "public",
+                "table": "todos",
+                "columns": [{"name": "id", "type": "int8"}],
+                "record": {"id": 1, "done": true},
+                "old_record": {"id": 1},
+                "errors": ["Error 401: Unauthorized"],
+            },
+        }
+    ]);
+    socket
+        .send(Message::text(message.to_string()))
+        .await
+        .unwrap();
+    let change = timeout(WAIT, updates.next()).await.unwrap().unwrap();
+    let column = change.columns().first();
+    assert_eq!(
+        (
+            change.kind(),
+            column.map(|column| (column.name(), column.type_name())),
+            change.old_record().and_then(|row| row.get("id")),
+            change.errors(),
+        ),
+        (
+            &PostgresChangeKind::Update,
+            Some(("id", "int8")),
+            Some(&json!(1)),
+            &["Error 401: Unauthorized".to_owned()][..],
+        ),
+        "{change:?}"
+    );
+}

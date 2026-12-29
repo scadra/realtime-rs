@@ -240,25 +240,49 @@ pub struct PostgresChange {
     pub(crate) kind: PostgresChangeKind,
     pub(crate) schema: String,
     pub(crate) table: String,
+    pub(crate) columns: Vec<PostgresColumn>,
     /// The row after the change. `None` when the server sent none.
     pub(crate) record: Option<PostgresRow>,
+    /// The row before the change. `None` when the server sent none.
+    pub(crate) old_record: Option<PostgresRow>,
+    pub(crate) errors: Vec<String>,
 }
 
 impl PostgresChange {
-    /// Reads the `data` object of a `postgres_changes` message. `None` when
-    /// it has no string `type`, `schema` or `table`.
+    /// Reads the `data` object of a `postgres_changes` message, as
+    /// supabase-swift's `PostgresChange(payload:)`. `None` when it has no
+    /// string `type`, `schema` or `table`. A column without a string `name`
+    /// and `type`, and an error that is not a string, are skipped; a
+    /// `columns` or `errors` that is not a list reads as empty, and a
+    /// `record` or `old_record` that is not an object as `None`.
     pub(crate) fn from_data(data: &Map<String, Value>) -> Option<PostgresChange> {
         let text = |key: &str| data.get(key).and_then(Value::as_str);
+        let list = |key: &str| {
+            data.get(key)
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+        };
+        let row = |key: &str| {
+            data.get(key)
+                .and_then(Value::as_object)
+                .map(|values| PostgresRow {
+                    values: values.clone(),
+                })
+        };
         Some(PostgresChange {
             kind: PostgresChangeKind::from_wire(text("type")?),
             schema: text("schema")?.to_owned(),
             table: text("table")?.to_owned(),
-            record: data
-                .get("record")
-                .and_then(Value::as_object)
-                .map(|values| PostgresRow {
-                    values: values.clone(),
-                }),
+            columns: list("columns")
+                .filter_map(PostgresColumn::from_data)
+                .collect(),
+            record: row("record"),
+            old_record: row("old_record"),
+            errors: list("errors")
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect(),
         })
     }
 
@@ -277,9 +301,58 @@ impl PostgresChange {
         &self.table
     }
 
+    /// The table's columns, with their Postgres type names.
+    pub fn columns(&self) -> &[PostgresColumn] {
+        &self.columns
+    }
+
     /// The row after the change, or `None` when the server sent none.
     pub fn record(&self) -> Option<&PostgresRow> {
         self.record.as_ref()
+    }
+
+    /// The row before the change, or `None` when the server sent none, as
+    /// for an insert. Without `REPLICA IDENTITY FULL` on the table, or under
+    /// row level security, it holds only the primary key columns.
+    pub fn old_record(&self) -> Option<&PostgresRow> {
+        self.old_record.as_ref()
+    }
+
+    /// The errors the server reports for the change, such as
+    /// `"Error 401: Unauthorized"` when row level security hides the row
+    /// from the subscriber.
+    pub fn errors(&self) -> &[String] {
+        &self.errors
+    }
+}
+
+/// A column of the table a [`PostgresChange`] changed, as supabase-swift's
+/// `PostgresColumn`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostgresColumn {
+    name: String,
+    type_name: String,
+}
+
+impl PostgresColumn {
+    /// Reads one entry of the `columns` list of a change. `None` when it
+    /// has no string `name` or `type`.
+    fn from_data(column: &Value) -> Option<PostgresColumn> {
+        let text = |key: &str| Some(column.get(key)?.as_str()?.to_owned());
+        Some(PostgresColumn {
+            name: text("name")?,
+            type_name: text("type")?,
+        })
+    }
+
+    /// The column name.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The Postgres type name, such as `"int8"` or `"timestamptz"`.
+    pub fn type_name(&self) -> &str {
+        &self.type_name
     }
 }
 
@@ -326,7 +399,10 @@ mod tests {
             kind,
             schema: "public".to_owned(),
             table: "todos".to_owned(),
+            columns: Vec::new(),
             record: None,
+            old_record: None,
+            errors: Vec::new(),
         }
     }
 
@@ -552,5 +628,93 @@ mod tests {
             (Some(&json!(1)), None, data["record"].as_object().unwrap()),
             "{row:?}"
         );
+    }
+
+    /// The change that the `data` object `data` holds.
+    fn read(data: Value) -> PostgresChange {
+        PostgresChange::from_data(data.as_object().expect("the data is an object"))
+            .expect("the change decodes")
+    }
+
+    #[test]
+    fn reads_the_old_record_columns_and_errors_of_a_change() {
+        let change = read(json!({
+            "type": "UPDATE",
+            "schema": "public",
+            "table": "todos",
+            "columns": [{"name": "id", "type": "int8"}, {"name": "title", "type": "text"}],
+            "old_record": {"id": 1},
+            "errors": ["Error 401: Unauthorized"],
+        }));
+        let columns: Vec<_> = change
+            .columns()
+            .iter()
+            .map(|column| (column.name(), column.type_name()))
+            .collect();
+        assert_eq!(
+            (
+                columns,
+                change.old_record().map(PostgresRow::as_json),
+                change.errors(),
+            ),
+            (
+                vec![("id", "int8"), ("title", "text")],
+                json!({"id": 1}).as_object(),
+                &["Error 401: Unauthorized".to_owned()][..],
+            ),
+            "{change:?}"
+        );
+    }
+
+    #[test]
+    fn reads_no_old_record_columns_or_errors_when_the_server_sent_none() {
+        let changes = [
+            json!({"type": "INSERT", "schema": "public", "table": "todos"}),
+            json!({
+                "type": "INSERT", "schema": "public", "table": "todos",
+                "columns": null, "old_record": null, "errors": null,
+            }),
+            json!({
+                "type": "INSERT", "schema": "public", "table": "todos",
+                "columns": {"name": "id"}, "old_record": [1], "errors": "Error 401",
+            }),
+        ]
+        .map(read);
+        assert_eq!(
+            changes.each_ref().map(|change| (
+                change.columns().is_empty(),
+                change.old_record().is_none(),
+                change.errors().is_empty(),
+            )),
+            [(true, true, true); 3],
+            "{changes:?}"
+        );
+    }
+
+    #[test]
+    fn skips_a_column_without_a_string_name_and_type() {
+        let change = read(json!({
+            "type": "INSERT",
+            "schema": "public",
+            "table": "todos",
+            "columns": [
+                {"name": "id"},
+                {"type": "int8"},
+                {"name": 1, "type": "int8"},
+                {"name": "id", "type": 1},
+                "id",
+                {"name": "title", "type": "text"},
+            ],
+        }));
+        let names: Vec<_> = change.columns().iter().map(PostgresColumn::name).collect();
+        assert_eq!(names, ["title"], "{change:?}");
+    }
+
+    #[test]
+    fn skips_an_error_that_is_not_a_string() {
+        let change = read(json!({
+            "type": "INSERT", "schema": "public", "table": "todos", "errors": [1, "Error 401", null],
+        }));
+        assert_eq!(change.errors(), ["Error 401"], "{change:?}");
     }
 }

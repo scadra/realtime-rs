@@ -7,11 +7,11 @@ use std::future::Future;
 use supabase_realtime::{
     BroadcastMessage, BroadcastOptions, BroadcastPayload, BroadcastReplay, Broadcasts,
     ChannelStatusChanges, ErrorKind, HeartbeatEvent, Heartbeats, PostgresChange,
-    PostgresChangeEvent, PostgresChangeKind, PostgresChanges, PostgresChangesOptions, PostgresRow,
-    RealtimeChannel, RealtimeChannelConfiguration, RealtimeChannelStatus, RealtimeClient,
-    RealtimeClientBuilder, RealtimeClientStatus, RealtimeError, RealtimeServerLogLevel,
-    StatusChanges, TypedBroadcastMessage, TypedBroadcasts, WebSocketConnection, WebSocketEvent,
-    WebSocketFrame,
+    PostgresChangeEvent, PostgresChangeKind, PostgresChanges, PostgresChangesOptions,
+    PostgresColumn, PostgresRow, RealtimeChannel, RealtimeChannelConfiguration,
+    RealtimeChannelStatus, RealtimeClient, RealtimeClientBuilder, RealtimeClientStatus,
+    RealtimeError, RealtimeServerLogLevel, StatusChanges, TypedBroadcastMessage, TypedBroadcasts,
+    WebSocketConnection, WebSocketEvent, WebSocketFrame,
 };
 // On wasm32 the tests run in Node and in Chrome under wasm-bindgen-test.
 #[cfg(target_arch = "wasm32")]
@@ -57,6 +57,7 @@ fn the_public_types_are_send_and_sync() {
     send_sync::<PostgresChangeKind>();
     send_sync::<PostgresChanges>();
     send_sync::<PostgresChangesOptions>();
+    send_sync::<PostgresColumn>();
     send_sync::<PostgresRow>();
     // A type that is neither `Send` nor `Sync` as the event type.
     send_sync::<TypedBroadcastMessage<std::rc::Rc<()>>>();

@@ -70,7 +70,8 @@ pub use futures_core;
 pub use heartbeat::HeartbeatEvent;
 pub use log_level::RealtimeServerLogLevel;
 pub use postgres_change::{
-    PostgresChange, PostgresChangeEvent, PostgresChangeKind, PostgresChangesOptions, PostgresRow,
+    PostgresChange, PostgresChangeEvent, PostgresChangeKind, PostgresChangesOptions,
+    PostgresColumn, PostgresRow,
 };
 /// The `serde` version of the `DeserializeOwned` bound of
 /// [`BroadcastMessage::decode`].
