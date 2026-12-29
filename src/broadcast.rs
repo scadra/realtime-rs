@@ -137,6 +137,7 @@ where
 pub struct BroadcastMessage {
     pub(crate) event: String,
     pub(crate) payload: BroadcastPayload,
+    pub(crate) replayed: bool,
 }
 
 /// The payload of a [`BroadcastMessage`].
@@ -150,15 +151,21 @@ pub enum BroadcastPayload {
 }
 
 impl BroadcastMessage {
-    /// Reads the payload of a text `broadcast` message. `None` when it has
-    /// no `event`.
+    /// Reads the payload of a text `broadcast` message, and whether its
+    /// `meta` marks it replayed. `None` when it has no `event`.
     pub(crate) fn from_text(mut payload: Map<String, Value>) -> Option<BroadcastMessage> {
         let Some(Value::String(event)) = payload.remove("event") else {
             return None;
         };
+        let replayed = payload
+            .get("meta")
+            .and_then(|meta| meta.get("replayed"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         Some(BroadcastMessage {
             event,
             payload: BroadcastPayload::Json(payload.remove("payload").unwrap_or(Value::Null)),
+            replayed,
         })
     }
 
@@ -170,6 +177,7 @@ impl BroadcastMessage {
                 FramePayload::Json(object) => BroadcastPayload::Json(Value::Object(object)),
                 FramePayload::Binary(bytes) => BroadcastPayload::Binary(bytes),
             },
+            replayed: false,
         }
     }
 
@@ -181,6 +189,12 @@ impl BroadcastMessage {
     /// The message payload.
     pub fn payload(&self) -> &BroadcastPayload {
         &self.payload
+    }
+
+    /// Whether the server replayed this message from history when the
+    /// channel joined.
+    pub fn is_replayed(&self) -> bool {
+        self.replayed
     }
 
     /// Decodes the payload as `T`. A [`BroadcastPayload::Binary`] payload is
@@ -253,6 +267,7 @@ mod tests {
         BroadcastMessage {
             event: "cursor".to_owned(),
             payload,
+            replayed: false,
         }
     }
 

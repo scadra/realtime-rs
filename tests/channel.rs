@@ -641,6 +641,31 @@ async fn streams_the_broadcasts_of_an_event() {
 }
 
 #[tokio::test]
+async fn streams_a_live_broadcast_as_not_replayed_and_a_replayed_one_as_replayed() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let mut cursors = channel.broadcasts("cursor");
+    let (subscribed, mut socket) = tokio::join!(channel.subscribe(), accept_and_confirm(&server));
+    subscribed.unwrap();
+    broadcast(&mut socket, "cursor", json!({"x": 1})).await;
+    let replayed = json!([
+        null,
+        null,
+        "realtime:room:lobby",
+        "broadcast",
+        {"type": "broadcast", "event": "cursor", "payload": {"x": 2}, "meta": {"replayed": true}}
+    ]);
+    socket
+        .send(Message::text(replayed.to_string()))
+        .await
+        .unwrap();
+    let live = timeout(WAIT, cursors.next()).await.unwrap().unwrap();
+    let stored = timeout(WAIT, cursors.next()).await.unwrap().unwrap();
+    assert_eq!((live.is_replayed(), stored.is_replayed()), (false, true));
+}
+
+#[tokio::test]
 async fn streams_no_broadcast_of_another_event() {
     let server = Server::start().await;
     let client = client(&server);

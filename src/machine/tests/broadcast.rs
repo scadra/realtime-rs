@@ -20,6 +20,7 @@ fn delivery(event: &str, payload: Value) -> Effect {
         Delivery::Broadcast(BroadcastMessage {
             event: event.to_owned(),
             payload: BroadcastPayload::Json(payload),
+            replayed: false,
         }),
     )
 }
@@ -33,6 +34,51 @@ fn delivers_a_broadcast_to_the_channel_of_its_topic() {
             None,
             "broadcast",
             json!({"type": "broadcast", "event": "cursor", "payload": {"x": 1}}),
+        )),
+        [delivery("cursor", json!({"x": 1}))]
+    );
+}
+
+#[test]
+fn marks_a_broadcast_the_server_replayed() {
+    let mut harness = Harness::subscribed(SocketId(1));
+    assert_eq!(
+        harness.handle(server_message(
+            None,
+            None,
+            "broadcast",
+            json!({
+                "type": "broadcast",
+                "event": "cursor",
+                "payload": {"x": 1},
+                "meta": {"replayed": true, "id": "a"},
+            }),
+        )),
+        [Effect::Deliver(
+            CHANNEL,
+            Delivery::Broadcast(BroadcastMessage {
+                event: "cursor".to_owned(),
+                payload: BroadcastPayload::Json(json!({"x": 1})),
+                replayed: true,
+            })
+        )]
+    );
+}
+
+#[test]
+fn does_not_mark_a_broadcast_whose_replayed_is_not_a_bool() {
+    let mut harness = Harness::subscribed(SocketId(1));
+    assert_eq!(
+        harness.handle(server_message(
+            None,
+            None,
+            "broadcast",
+            json!({
+                "type": "broadcast",
+                "event": "cursor",
+                "payload": {"x": 1},
+                "meta": {"replayed": "yes"},
+            }),
         )),
         [delivery("cursor", json!({"x": 1}))]
     );
@@ -157,6 +203,7 @@ fn delivers_the_raw_bytes_of_a_binary_broadcast() {
             Delivery::Broadcast(BroadcastMessage {
                 event: "frame".to_owned(),
                 payload: BroadcastPayload::Binary(vec![1, 2, 3]),
+                replayed: false,
             })
         )]
     );

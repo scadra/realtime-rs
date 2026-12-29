@@ -938,6 +938,7 @@ mod tests {
         Delivery::Broadcast(BroadcastMessage {
             event: event.to_owned(),
             payload: crate::BroadcastPayload::Json(serde_json::Value::Null),
+            replayed: false,
         })
     }
 
