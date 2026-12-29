@@ -4,9 +4,10 @@
 
 use std::time::SystemTime;
 
+use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
-use crate::timestamp;
+use crate::{RealtimeError, Result, timestamp};
 
 /// The statements a [`PostgresChanges`](crate::PostgresChanges) stream asks
 /// the server for, as supabase-swift's `PostgresChangeEvent`.
@@ -386,6 +387,46 @@ impl PostgresRow {
     /// The column values, by column name.
     pub fn as_json(&self) -> &Map<String, Value> {
         &self.values
+    }
+
+    /// Decodes the row as `T`.
+    ///
+    /// Fails with [`ErrorKind::Decoding`](crate::ErrorKind::Decoding) when
+    /// the row does not decode as `T`; the `serde_json` error is its source.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # async fn run() -> supabase_realtime::Result<()> {
+    /// use serde::Deserialize;
+    /// use supabase_realtime::{PostgresChangesOptions, RealtimeClient};
+    ///
+    /// #[derive(Deserialize)]
+    /// struct Todo {
+    ///     id: i64,
+    ///     title: String,
+    /// }
+    ///
+    /// let client = RealtimeClient::new("https://abc.supabase.co/realtime/v1", "anon-key")?;
+    /// let channel = client.channel("todos");
+    /// let mut changes = channel.postgres_changes(PostgresChangesOptions::new().table("todos"));
+    /// channel.subscribe().await?;
+    /// while let Some(change) = changes.next().await {
+    ///     if let Some(row) = change.record() {
+    ///         let todo: Todo = row.decode()?;
+    ///         println!("{}: {}", todo.id, todo.title);
+    ///     }
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn decode<T>(&self) -> Result<T>
+    where
+        T: DeserializeOwned,
+    {
+        T::deserialize(&self.values).map_err(|error| {
+            RealtimeError::row_decoding(std::any::type_name::<T>()).with_source(error)
+        })
     }
 }
 
@@ -771,5 +812,54 @@ mod tests {
         ]
         .map(|data| PostgresChange::from_data(data.as_object().unwrap()));
         assert_eq!(changes, [const { None }; 4], "{changes:?}");
+    }
+
+    /// A row of `todos`, as an app reads it.
+    #[derive(Debug, PartialEq, serde::Deserialize)]
+    struct Todo {
+        id: i64,
+        title: String,
+    }
+
+    /// A row with the column values `values`.
+    fn row(values: Value) -> PostgresRow {
+        PostgresRow {
+            values: values.as_object().expect("the row is an object").clone(),
+        }
+    }
+
+    #[test]
+    fn decodes_a_row_as_a_type() {
+        let todo: Todo = row(json!({"id": 1, "title": "milk", "done": false}))
+            .decode()
+            .unwrap();
+        assert_eq!(
+            todo,
+            Todo {
+                id: 1,
+                title: "milk".to_owned()
+            }
+        );
+    }
+
+    #[test]
+    fn fails_with_the_type_a_row_did_not_decode_as() {
+        let error = row(json!({"id": "secret-row-value", "title": "milk"}))
+            .decode::<Todo>()
+            .unwrap_err();
+        assert_eq!(
+            (
+                error.kind(),
+                error.message(),
+                std::error::Error::source(&error).is_some()
+            ),
+            (
+                crate::ErrorKind::Decoding,
+                // The text of `type_name` may change between compilers.
+                format!("row did not decode as {}", std::any::type_name::<Todo>()).as_str(),
+                true
+            ),
+            "{error:?}"
+        );
     }
 }

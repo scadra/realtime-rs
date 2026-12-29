@@ -385,6 +385,15 @@ impl RealtimeError {
         )
     }
 
+    /// The error of a Postgres row that did not decode as the type
+    /// `type_name`, as supabase-swift's `PostgresRow.decode`.
+    pub(crate) fn row_decoding(type_name: &str) -> Self {
+        RealtimeError::new(
+            ErrorKind::Decoding,
+            format!("row did not decode as {type_name}"),
+        )
+    }
+
     /// The error of a payload to send over HTTP that does not serialize as
     /// JSON, as supabase-swift's `httpSend`.
     pub(crate) fn payload_not_json() -> Self {
