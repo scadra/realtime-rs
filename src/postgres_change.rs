@@ -114,7 +114,9 @@ impl PostgresChangesOptions {
     }
 
     /// Sets the filter, in the server's grammar `column=operator.value`,
-    /// such as `"id=eq.1"`. The server sends only the changes of the rows it
+    /// such as `"id=eq.1"` or `"title=like.%foo%"`, with the PostgREST
+    /// operators that Realtime supports, and `not.` before an operator to
+    /// negate it. The server sends only the changes of the rows the filter
     /// matches. By default the stream receives the changes of every row.
     pub fn filter(mut self, filter: impl Into<String>) -> Self {
         self.filter = Some(filter.into());
