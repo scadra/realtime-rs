@@ -40,6 +40,8 @@ enum Repr {
     Condition { column: String, expr: String },
     /// A negated condition: `column`, then `=not.`, then `expr`.
     Not { column: String, expr: String },
+    /// Filters that all hold, joined by `,`.
+    And(Vec<RealtimePostgresFilter>),
 }
 
 impl RealtimePostgresFilter {
@@ -193,8 +195,8 @@ impl RealtimePostgresFilter {
 
     /// Negates the condition `filter` with the `not.` prefix:
     /// `column=not.operator.value`. Only one condition can be negated: the
-    /// negation of a negated condition is that negated condition, as in
-    /// supabase-swift.
+    /// negation of a negated condition, or of a [`RealtimePostgresFilter::and`],
+    /// is that filter itself, as in supabase-swift.
     #[expect(
         clippy::should_implement_trait,
         reason = "supabase-swift's RealtimePostgresFilter.not"
@@ -204,7 +206,21 @@ impl RealtimePostgresFilter {
             Repr::Condition { column, expr } => RealtimePostgresFilter {
                 repr: Repr::Not { column, expr },
             },
-            Repr::Not { .. } => filter,
+            Repr::Not { .. } | Repr::And(_) => filter,
+        }
+    }
+
+    /// Matches the rows that every one of `filters` matches, as a logical
+    /// `AND`: the conditions joined by `,`, such as
+    /// `amount=gt.100,status=in.(open,pending)`. The server reads them as
+    /// one filter of the stream. An `and` of no filter renders nothing,
+    /// which the server reads as no filter, as in supabase-swift.
+    pub fn and<I>(filters: I) -> RealtimePostgresFilter
+    where
+        I: IntoIterator<Item = RealtimePostgresFilter>,
+    {
+        RealtimePostgresFilter {
+            repr: Repr::And(filters.into_iter().collect()),
         }
     }
 
@@ -233,6 +249,11 @@ impl From<RealtimePostgresFilter> for String {
         match filter.repr {
             Repr::Condition { column, expr } => format!("{column}={expr}"),
             Repr::Not { column, expr } => format!("{column}=not.{expr}"),
+            Repr::And(filters) => filters
+                .into_iter()
+                .map(String::from)
+                .collect::<Vec<_>>()
+                .join(","),
         }
     }
 }
@@ -726,5 +747,60 @@ mod tests {
         let negated = RealtimePostgresFilter::not(RealtimePostgresFilter::eq("id", 1));
         let filter = rendered(RealtimePostgresFilter::not(negated));
         assert_eq!(filter, "id=not.eq.1", "{filter:?}");
+    }
+
+    #[test]
+    fn renders_an_and_of_conditions_joined_by_commas() {
+        let filter = rendered(RealtimePostgresFilter::and([
+            RealtimePostgresFilter::gt("amount", 100),
+            RealtimePostgresFilter::in_("status", ["open", "pending"]),
+        ]));
+        assert_eq!(
+            filter, "amount=gt.100,status=in.(open,pending)",
+            "{filter:?}"
+        );
+    }
+
+    #[test]
+    fn renders_an_and_that_holds_a_negated_condition() {
+        let filter = rendered(RealtimePostgresFilter::and([
+            RealtimePostgresFilter::gt("amount", 100),
+            RealtimePostgresFilter::not(RealtimePostgresFilter::in_(
+                "status",
+                ["draft", "archived"],
+            )),
+            RealtimePostgresFilter::like("title", "%foo%"),
+        ]));
+        assert_eq!(
+            filter, "amount=gt.100,status=not.in.(draft,archived),title=like.%foo%",
+            "{filter:?}"
+        );
+    }
+
+    #[test]
+    fn renders_an_and_of_no_filter_as_nothing() {
+        let filter = rendered(RealtimePostgresFilter::and([]));
+        assert_eq!(filter, "", "{filter:?}");
+    }
+
+    #[test]
+    fn renders_an_and_inside_an_and_as_its_conditions() {
+        let filter = rendered(RealtimePostgresFilter::and([
+            RealtimePostgresFilter::eq("a", 1),
+            RealtimePostgresFilter::and([
+                RealtimePostgresFilter::eq("b", 2),
+                RealtimePostgresFilter::eq("c", 3),
+            ]),
+        ]));
+        assert_eq!(filter, "a=eq.1,b=eq.2,c=eq.3", "{filter:?}");
+    }
+
+    #[test]
+    fn renders_the_negation_of_an_and_as_that_and() {
+        let filter = rendered(RealtimePostgresFilter::not(RealtimePostgresFilter::and([
+            RealtimePostgresFilter::eq("a", 1),
+            RealtimePostgresFilter::eq("b", 2),
+        ])));
+        assert_eq!(filter, "a=eq.1,b=eq.2", "{filter:?}");
     }
 }

@@ -1779,6 +1779,44 @@ async fn sends_a_typed_filter_in_the_join_and_streams_its_changes() {
 }
 
 #[tokio::test]
+async fn sends_an_and_of_typed_conditions_in_the_join_and_streams_its_changes() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let filter = "amount=gt.100,status=not.in.(draft),title=like.%foo%";
+    let mut orders =
+        channel.postgres_changes(PostgresChangesOptions::new().table("orders").filter(
+            RealtimePostgresFilter::and([
+                RealtimePostgresFilter::gt("amount", 100),
+                RealtimePostgresFilter::not(RealtimePostgresFilter::in_("status", ["draft"])),
+                RealtimePostgresFilter::like("title", "%foo%"),
+            ]),
+        ));
+    let subscribed = channel.subscribe();
+    let accepted = async {
+        let (mut socket, _) = server.accept().await;
+        let join = read_text(&mut socket).await;
+        let echoed = json!({"postgres_changes": [
+            {"id": 9, "event": "*", "schema": "public", "table": "orders", "filter": filter},
+        ]});
+        reply(&mut socket, join[1].as_str().unwrap(), "ok", echoed).await;
+        (join, socket)
+    };
+    let (subscribed, (join, mut socket)) = tokio::join!(subscribed, accepted);
+    subscribed.unwrap();
+    postgres_insert(&mut socket, json!([9]), "orders", 1).await;
+    let order = timeout(WAIT, orders.next()).await.unwrap().unwrap();
+    assert_eq!(
+        (
+            &join[4]["config"]["postgres_changes"][0]["filter"],
+            order.record().and_then(|row| row.get("id")),
+        ),
+        (&json!(filter), Some(&json!(1))),
+        "{join} {order:?}"
+    );
+}
+
+#[tokio::test]
 async fn hands_a_postgres_change_only_to_the_stream_of_its_binding() {
     let server = Server::start().await;
     let client = client(&server);
