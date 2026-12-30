@@ -2110,3 +2110,36 @@ async fn ends_at_once_the_events_asked_of_a_removed_channel() {
         .unwrap();
     assert_eq!(timeout(WAIT, channel.events().next()).await.unwrap(), None);
 }
+
+#[tokio::test]
+async fn returns_from_subscribe_on_a_system_ok_before_the_join_reply() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let _todos = channel.postgres_changes(todo_inserts());
+    let mut events = channel.events();
+    let confirmed = async {
+        let (mut socket, _) = server.accept().await;
+        let join = read_text(&mut socket).await;
+        system(
+            &mut socket,
+            join[0].as_str().unwrap(),
+            "ok",
+            "Subscribed to PostgreSQL",
+        )
+        .await;
+        socket
+    };
+    let (subscribed, _socket) = tokio::join!(timeout(WAIT, channel.subscribe()), confirmed);
+    subscribed.unwrap().unwrap();
+    assert_eq!(
+        (
+            channel.status(),
+            timeout(WAIT, events.next()).await.unwrap()
+        ),
+        (
+            RealtimeChannelStatus::Subscribed,
+            Some(RealtimeChannelEvent::PostgresChangesReady)
+        )
+    );
+}

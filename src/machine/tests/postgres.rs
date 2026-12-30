@@ -560,3 +560,79 @@ fn ignores_a_system_ok_for_the_join_a_leave_ends() {
         []
     );
 }
+
+#[test]
+fn confirms_a_join_on_a_system_ok_before_its_reply() {
+    let mut harness = joining_with_todo_inserts();
+    assert_eq!(
+        harness.handle(system(Some("1"), "ok", "postgres_changes")),
+        [
+            Effect::Resume(WaiterId(2), Outcome::Success),
+            channel_status(RealtimeChannelStatus::Subscribed),
+            cancel_join_timeout("1"),
+            ready(),
+        ]
+    );
+}
+
+#[test]
+fn confirms_a_join_on_a_system_ok_of_another_extension_without_a_ready_event() {
+    let mut harness = joining_with_todo_inserts();
+    assert_eq!(
+        harness.handle(system(Some("1"), "ok", "system")),
+        [
+            Effect::Resume(WaiterId(2), Outcome::Success),
+            channel_status(RealtimeChannelStatus::Subscribed),
+            cancel_join_timeout("1"),
+        ]
+    );
+}
+
+#[test]
+fn ignores_the_join_reply_that_follows_a_system_confirmation() {
+    let mut harness = joining_with_todo_inserts();
+    harness.handle(system(Some("1"), "ok", "postgres_changes"));
+    assert_eq!(harness.handle(reply("1", "ok", json!({}))), []);
+}
+
+#[test]
+fn leaves_a_join_in_flight_on_a_system_message_of_an_earlier_join() {
+    let mut harness = joining_with_todo_inserts();
+    assert_eq!(
+        harness.handle(system(Some("9"), "ok", "postgres_changes")),
+        []
+    );
+    assert_eq!(
+        harness.handle(reply("1", "ok", json!({}))),
+        [
+            Effect::Resume(WaiterId(2), Outcome::Success),
+            channel_status(RealtimeChannelStatus::Subscribed),
+            cancel_join_timeout("1"),
+        ]
+    );
+}
+
+#[test]
+fn rejoins_for_a_binding_added_during_a_join_confirmed_by_a_system_ok() {
+    let mut harness = joining_with_todo_inserts();
+    harness.handle(bindings_changed(vec![todo_inserts(), user_one()]));
+    assert_eq!(
+        harness.handle(system(Some("1"), "ok", "postgres_changes")),
+        [
+            Effect::Resume(WaiterId(2), Outcome::Success),
+            channel_status(RealtimeChannelStatus::Subscribed),
+            leave("1", "2"),
+            channel_status(RealtimeChannelStatus::Subscribing { attempt: 1 }),
+            join_with_bindings(
+                "3",
+                json!([
+                    {"event": "INSERT", "schema": "public", "table": "todos"},
+                    {"event": "*", "schema": "public", "table": "users", "filter": "id=eq.1"},
+                ])
+            ),
+            schedule_join_timeout("3"),
+            cancel_join_timeout("1"),
+            ready(),
+        ]
+    );
+}

@@ -400,8 +400,8 @@ impl Machine {
 
     /// Applies a `system` message, the server's report on the join's
     /// Postgres changes, as supabase-swift's `receiveSystem`: an `ok` for
-    /// the current join tells the channel's event streams that the changes
-    /// are ready.
+    /// the current join confirms it when its reply has not come yet, and
+    /// tells the channel's event streams that the changes are ready.
     ///
     /// The message goes to the channel its `join_ref` names, or to the live
     /// channel of its topic when it has none.
@@ -416,14 +416,33 @@ impl Machine {
         let is_for_current_join =
             message.join_ref.is_none() || message.join_ref.as_deref() == record.current_join_ref();
         match inbound::reply_status(message) {
-            Some("ok") if is_for_current_join && extension == Some("postgres_changes") => {
-                vec![Effect::Deliver(
-                    channel,
-                    Delivery::Event(RealtimeChannelEvent::PostgresChangesReady),
-                )]
+            Some("ok") if is_for_current_join => {
+                let mut effects = self.confirm_join_by_system(channel);
+                if extension == Some("postgres_changes") {
+                    effects.push(Effect::Deliver(
+                        channel,
+                        Delivery::Event(RealtimeChannelEvent::PostgresChangesReady),
+                    ));
+                }
+                effects
             }
             _ => Vec::new(),
         }
+    }
+
+    /// Confirms the join in flight of `channel` on a `system` ok, which may
+    /// come before the join reply, and stops its timer, as supabase-swift's
+    /// `confirmJoinBySystem`. A subscribed channel stays as it is.
+    fn confirm_join_by_system(&mut self, channel: ChannelId) -> Vec<Effect> {
+        let Some(Phase::Joining { ref_, .. }) =
+            self.channels.get(&channel).map(|record| &record.phase)
+        else {
+            return Vec::new();
+        };
+        let ref_ = ref_.clone();
+        let mut effects = self.confirm_join(channel, &ref_);
+        effects.push(Effect::Cancel(TimerId::JoinTimeout { channel, ref_ }));
+        effects
     }
 
     /// Keeps `bindings` as the Postgres changes streams of `channel`, for

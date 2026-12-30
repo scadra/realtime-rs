@@ -637,16 +637,18 @@ impl RealtimeChannel {
         }
     }
 
-    /// Joins the topic, and returns once the server confirms the join.
+    /// Joins the topic, and returns once the server confirms the join: its
+    /// reply, or its report that the Postgres changes are ready, whichever
+    /// comes first.
     ///
     /// The client connects first when it is not connected. A call while the
     /// channel joins waits for that join, and a call on a subscribed channel
-    /// returns at once. A join with no reply within 10 seconds, or that the
-    /// server refuses with an error that may pass, is tried again after 1,
-    /// 2, 5, then 10 seconds, or after 30 seconds for a rate limit, as
-    /// [`RealtimeChannelStatus::Resubscribing`] reports; this call waits for
-    /// the join that succeeds. Once subscribed, the channel joins again on
-    /// its own after the socket reconnects.
+    /// returns at once. A join the server does not confirm within 10
+    /// seconds, or that it refuses with an error that may pass, is tried
+    /// again after 1, 2, 5, then 10 seconds, or after 30 seconds for a rate
+    /// limit, as [`RealtimeChannelStatus::Resubscribing`] reports; this call
+    /// waits for the join that succeeds. Once subscribed, the channel joins
+    /// again on its own after the socket reconnects.
     ///
     /// Fails with the server's reason when it refuses the join for good,
     /// such as [`ErrorKind::Unauthorized`](crate::ErrorKind::Unauthorized)
