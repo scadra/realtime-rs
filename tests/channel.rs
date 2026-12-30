@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use supabase_realtime::{
     BroadcastEvent, BroadcastOptions, BroadcastPayload, ErrorKind, PostgresChangeEvent,
     PostgresChangeKind, PostgresChangesOptions, RealtimeChannelConfiguration,
-    RealtimeChannelStatus, RealtimeClient, RealtimeClientStatus,
+    RealtimeChannelStatus, RealtimeClient, RealtimeClientStatus, RealtimePostgresFilter,
 };
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
@@ -1741,6 +1741,40 @@ async fn sends_the_postgres_changes_streams_in_the_join() {
             {"event": "*", "schema": "public", "table": "users", "filter": "id=eq.1"},
         ]),
         "{join}"
+    );
+}
+
+#[tokio::test]
+async fn sends_a_typed_filter_in_the_join_and_streams_its_changes() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let mut users = channel.postgres_changes(
+        PostgresChangesOptions::new()
+            .table("users")
+            .filter(RealtimePostgresFilter::eq("id", "1")),
+    );
+    let subscribed = channel.subscribe();
+    let accepted = async {
+        let (mut socket, _) = server.accept().await;
+        let join = read_text(&mut socket).await;
+        let echoed = json!({"postgres_changes": [
+            {"id": 8, "event": "*", "schema": "public", "table": "users", "filter": "id=eq.1"},
+        ]});
+        reply(&mut socket, join[1].as_str().unwrap(), "ok", echoed).await;
+        (join, socket)
+    };
+    let (subscribed, (join, mut socket)) = tokio::join!(subscribed, accepted);
+    subscribed.unwrap();
+    postgres_insert(&mut socket, json!([8]), "users", 1).await;
+    let user = timeout(WAIT, users.next()).await.unwrap().unwrap();
+    assert_eq!(
+        (
+            &join[4]["config"]["postgres_changes"][0]["filter"],
+            user.record().and_then(|row| row.get("id")),
+        ),
+        (&json!("id=eq.1"), Some(&json!(1))),
+        "{join} {user:?}"
     );
 }
 

@@ -58,6 +58,7 @@ mod http;
 mod log_level;
 mod machine;
 mod postgres_change;
+mod postgres_filter;
 mod protocol;
 mod shell;
 mod status;
@@ -79,6 +80,7 @@ pub use postgres_change::{
     PostgresChange, PostgresChangeEvent, PostgresChangeKind, PostgresChangesOptions,
     PostgresColumn, PostgresRow,
 };
+pub use postgres_filter::{RealtimePostgresFilter, RealtimePostgresFilterValue};
 /// The `serde` version of the `DeserializeOwned` bound of
 /// [`BroadcastMessage::decode`].
 ///
