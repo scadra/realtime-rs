@@ -339,6 +339,37 @@ fn warns_of_a_typed_event_of_a_star() {
     );
 }
 
+/// The warning of a negation that does not negate one condition.
+const NOT_OF_NO_CONDITION: &str =
+    "WARN RealtimePostgresFilter::not can only negate a single condition, not `not`/`and`.";
+
+#[test]
+fn warns_of_the_negation_of_a_negated_filter() {
+    let logs = logs_of(|| {
+        crate::RealtimePostgresFilter::not(crate::RealtimePostgresFilter::not(
+            crate::RealtimePostgresFilter::eq("id", 1),
+        ))
+    });
+    assert!(logs.contains(NOT_OF_NO_CONDITION), "{logs}");
+}
+
+#[test]
+fn warns_of_the_negation_of_an_and() {
+    let logs = logs_of(|| {
+        crate::RealtimePostgresFilter::not(crate::RealtimePostgresFilter::and([
+            crate::RealtimePostgresFilter::eq("id", 1),
+        ]))
+    });
+    assert!(logs.contains(NOT_OF_NO_CONDITION), "{logs}");
+}
+
+#[test]
+fn does_not_warn_of_the_negation_of_a_condition() {
+    let logs =
+        logs_of(|| crate::RealtimePostgresFilter::not(crate::RealtimePostgresFilter::eq("id", 1)));
+    assert!(!logs.contains("WARN"), "{logs}");
+}
+
 #[test]
 fn does_not_warn_of_a_typed_event_of_its_own() {
     let logs = logs_of(crate::broadcast::checked_event::<Cursor>);

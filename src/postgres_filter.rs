@@ -195,8 +195,9 @@ impl RealtimePostgresFilter {
 
     /// Negates the condition `filter` with the `not.` prefix:
     /// `column=not.operator.value`. Only one condition can be negated: the
-    /// negation of a negated condition, or of a [`RealtimePostgresFilter::and`],
-    /// is that filter itself, as in supabase-swift.
+    /// negation of a negated condition, or of a
+    /// [`RealtimePostgresFilter::and`], logs a warning and is that filter
+    /// itself, as in supabase-swift.
     #[expect(
         clippy::should_implement_trait,
         reason = "supabase-swift's RealtimePostgresFilter.not"
@@ -206,7 +207,13 @@ impl RealtimePostgresFilter {
             Repr::Condition { column, expr } => RealtimePostgresFilter {
                 repr: Repr::Not { column, expr },
             },
-            Repr::Not { .. } | Repr::And(_) => filter,
+            Repr::Not { .. } | Repr::And(_) => {
+                tracing::warn!(
+                    "RealtimePostgresFilter::not can only negate a single condition, not \
+                     `not`/`and`."
+                );
+                filter
+            }
         }
     }
 
