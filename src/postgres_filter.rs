@@ -161,7 +161,7 @@ impl RealtimePostgresFilter {
             .into_iter()
             .map(|value| value.realtime_filter_value())
             .filter(|value| seen.insert(value.clone()))
-            .map(|value| escape_filter_value(&value))
+            .map(|value| escape_in_list_element(&value))
             .collect::<Vec<_>>();
         RealtimePostgresFilter {
             repr: Repr::Condition {
@@ -222,12 +222,47 @@ const RESERVED_CHARACTERS: [char; 5] = [',', '(', ')', '"', '\\'];
 /// has whitespace at either end is double-quoted, with `\` and `"` escaped by
 /// a backslash.
 fn escape_filter_value(raw: &str) -> String {
-    if raw.contains(RESERVED_CHARACTERS) || raw.trim() != raw {
-        let escaped = raw.replace('\\', "\\\\").replace('"', "\\\"");
-        format!("\"{escaped}\"")
+    if needs_filter_quotes(raw) {
+        quoted(raw)
     } else {
         raw.to_owned()
     }
+}
+
+/// Whether `raw` needs quotes as a filter value: it holds a reserved
+/// character or has whitespace at either end, as supabase-swift's
+/// `postgrestFilterValueNeedsQuoting`.
+fn needs_filter_quotes(raw: &str) -> bool {
+    raw.contains(RESERVED_CHARACTERS) || raw.trim() != raw
+}
+
+/// The characters that make an element of an array literal need quotes, as
+/// supabase-swift's `postgrestArrayLiteralReservedCharacters`.
+const ARRAY_LITERAL_RESERVED_CHARACTERS: [char; 5] = [',', '{', '}', '"', '\\'];
+
+/// Escapes `raw` as an element of an `in` list, as supabase-swift's
+/// `escapePostgRESTInListElement`. The server turns the list into a
+/// Postgres array literal as it is, so an element is quoted when it needs
+/// quotes as a filter value or as an element of an array literal: when it
+/// is empty, is `NULL` in any case, or holds `{` or `}`.
+fn escape_in_list_element(raw: &str) -> String {
+    let unsafe_in_an_array = raw.is_empty()
+        || raw.eq_ignore_ascii_case("NULL")
+        || raw.contains(ARRAY_LITERAL_RESERVED_CHARACTERS)
+        || raw.trim() != raw;
+    if needs_filter_quotes(raw) || unsafe_in_an_array {
+        quoted(raw)
+    } else {
+        raw.to_owned()
+    }
+}
+
+/// `raw` in double quotes, with `\` and `"` escaped by a backslash, as
+/// supabase-swift's `postgrestQuoted`. A filter value and an element of a
+/// Postgres array literal read these escapes the same way.
+fn quoted(raw: &str) -> String {
+    let escaped = raw.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("\"{escaped}\"")
 }
 
 /// The value of a [`RealtimePostgresFilter::is`] condition, as
@@ -585,5 +620,54 @@ mod tests {
     fn quotes_an_element_of_an_in_condition_that_holds_a_reserved_character() {
         let filter = rendered(RealtimePostgresFilter::in_("tag", ["a,b", "c"]));
         assert_eq!(filter, r#"tag=in.("a,b",c)"#, "{filter:?}");
+    }
+
+    #[test]
+    fn quotes_an_element_of_an_in_condition_that_an_array_literal_cannot_hold_bare() {
+        let filters = ["", "NULL", "null", "a{b", "a}b", "a(b", "a)b"]
+            .map(|element| rendered(RealtimePostgresFilter::in_("tag", [element, "c"])));
+        assert_eq!(
+            filters,
+            [
+                r#"tag=in.("",c)"#,
+                r#"tag=in.("NULL",c)"#,
+                r#"tag=in.("null",c)"#,
+                r#"tag=in.("a{b",c)"#,
+                r#"tag=in.("a}b",c)"#,
+                r#"tag=in.("a(b",c)"#,
+                r#"tag=in.("a)b",c)"#,
+            ],
+            "{filters:?}"
+        );
+    }
+
+    #[test]
+    fn quotes_an_in_element_with_edge_whitespace_or_several_unsafe_characters() {
+        let filter = rendered(RealtimePostgresFilter::in_(
+            "tag",
+            [" a ", r#"a,{"b"#, "plain"],
+        ));
+        assert_eq!(filter, r#"tag=in.(" a ","a,{\"b",plain)"#, "{filter:?}");
+    }
+
+    #[test]
+    fn leaves_out_a_repeated_in_element_before_quoting_it() {
+        let filter = rendered(RealtimePostgresFilter::in_("tag", ["", "", "a"]));
+        assert_eq!(filter, r#"tag=in.("",a)"#, "{filter:?}");
+    }
+
+    #[test]
+    fn escapes_the_quotes_and_backslashes_of_an_in_element() {
+        let filter = rendered(RealtimePostgresFilter::in_(
+            "tag",
+            [r#"a"b"#, r"a\b", "NuLl"],
+        ));
+        assert_eq!(filter, r#"tag=in.("a\"b","a\\b","NuLl")"#, "{filter:?}");
+    }
+
+    #[test]
+    fn leaves_a_safe_in_element_bare() {
+        let filter = rendered(RealtimePostgresFilter::in_("tag", ["a b", "nul", "nulls"]));
+        assert_eq!(filter, "tag=in.(a b,nul,nulls)", "{filter:?}");
     }
 }
