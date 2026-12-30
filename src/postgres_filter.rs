@@ -15,6 +15,10 @@ use std::collections::HashSet;
 /// [`PostgresChangesOptions::filter`](crate::PostgresChangesOptions::filter)
 /// takes.
 ///
+/// [`RealtimePostgresFilter::not`] negates one condition with the `not.`
+/// prefix: `RealtimePostgresFilter::not(RealtimePostgresFilter::eq("id", 1))`
+/// is `id=not.eq.1`.
+///
 /// # Example
 ///
 /// ```
@@ -34,6 +38,8 @@ pub struct RealtimePostgresFilter {
 enum Repr {
     /// One condition: `column`, then `=`, then `expr`, such as `eq.1`.
     Condition { column: String, expr: String },
+    /// A negated condition: `column`, then `=not.`, then `expr`.
+    Not { column: String, expr: String },
 }
 
 impl RealtimePostgresFilter {
@@ -185,6 +191,23 @@ impl RealtimePostgresFilter {
         }
     }
 
+    /// Negates the condition `filter` with the `not.` prefix:
+    /// `column=not.operator.value`. Only one condition can be negated: the
+    /// negation of a negated condition is that negated condition, as in
+    /// supabase-swift.
+    #[expect(
+        clippy::should_implement_trait,
+        reason = "supabase-swift's RealtimePostgresFilter.not"
+    )]
+    pub fn not(filter: RealtimePostgresFilter) -> RealtimePostgresFilter {
+        match filter.repr {
+            Repr::Condition { column, expr } => RealtimePostgresFilter {
+                repr: Repr::Not { column, expr },
+            },
+            Repr::Not { .. } => filter,
+        }
+    }
+
     /// The condition `column=operator.value`.
     fn condition<C, V>(column: C, operator: &str, value: &V) -> RealtimePostgresFilter
     where
@@ -209,6 +232,7 @@ impl From<RealtimePostgresFilter> for String {
     fn from(filter: RealtimePostgresFilter) -> String {
         match filter.repr {
             Repr::Condition { column, expr } => format!("{column}={expr}"),
+            Repr::Not { column, expr } => format!("{column}=not.{expr}"),
         }
     }
 }
@@ -669,5 +693,38 @@ mod tests {
     fn leaves_a_safe_in_element_bare() {
         let filter = rendered(RealtimePostgresFilter::in_("tag", ["a b", "nul", "nulls"]));
         assert_eq!(filter, "tag=in.(a b,nul,nulls)", "{filter:?}");
+    }
+
+    #[test]
+    fn renders_a_negated_condition() {
+        let filter = rendered(RealtimePostgresFilter::not(RealtimePostgresFilter::eq(
+            "id", 1,
+        )));
+        assert_eq!(filter, "id=not.eq.1", "{filter:?}");
+    }
+
+    #[test]
+    fn renders_a_negated_in_condition() {
+        let filter = rendered(RealtimePostgresFilter::not(RealtimePostgresFilter::in_(
+            "status",
+            ["draft", "archived"],
+        )));
+        assert_eq!(filter, "status=not.in.(draft,archived)", "{filter:?}");
+    }
+
+    #[test]
+    fn quotes_the_unsafe_elements_of_a_negated_in_condition() {
+        let filter = rendered(RealtimePostgresFilter::not(RealtimePostgresFilter::in_(
+            "tag",
+            ["NULL", "a"],
+        )));
+        assert_eq!(filter, r#"tag=not.in.("NULL",a)"#, "{filter:?}");
+    }
+
+    #[test]
+    fn renders_the_negation_of_a_negated_condition_as_that_negated_condition() {
+        let negated = RealtimePostgresFilter::not(RealtimePostgresFilter::eq("id", 1));
+        let filter = rendered(RealtimePostgresFilter::not(negated));
+        assert_eq!(filter, "id=not.eq.1", "{filter:?}");
     }
 }
