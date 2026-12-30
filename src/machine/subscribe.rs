@@ -6,12 +6,12 @@ use std::time::Duration;
 use serde_json::{Map, Value, json};
 
 use super::{
-    AccessToken, ChannelId, ChannelRecord, Connection, Effect, Event, Machine, Outcome, Phase,
-    TimerId, WaiterId, inbound,
+    AccessToken, ChannelId, ChannelRecord, Connection, Delivery, Effect, Event, Machine, Outcome,
+    Phase, TimerId, WaiterId, inbound,
 };
 use crate::{
-    PostgresChangesOptions, RealtimeChannelConfiguration, RealtimeError, error::JoinRecovery,
-    postgres_change::ServerPostgresBinding, protocol::Message,
+    PostgresChangesOptions, RealtimeChannelConfiguration, RealtimeChannelEvent, RealtimeError,
+    error::JoinRecovery, postgres_change::ServerPostgresBinding, protocol::Message,
 };
 
 /// The waits between join attempts after a timeout, a lost connection, or a
@@ -396,6 +396,34 @@ impl Machine {
         // A binding added while the join was in flight is not in it yet.
         effects.extend(self.rejoin_if_bindings_changed(channel));
         effects
+    }
+
+    /// Applies a `system` message, the server's report on the join's
+    /// Postgres changes, as supabase-swift's `receiveSystem`: an `ok` for
+    /// the current join tells the channel's event streams that the changes
+    /// are ready.
+    ///
+    /// The message goes to the channel its `join_ref` names, or to the live
+    /// channel of its topic when it has none.
+    pub(super) fn receive_system(&mut self, message: &Message) -> Vec<Effect> {
+        let Some(channel) = self.route(message, message.join_ref.as_deref()) else {
+            return Vec::new();
+        };
+        let Some(record) = self.channels.get(&channel) else {
+            return Vec::new();
+        };
+        let extension = message.payload.get("extension").and_then(Value::as_str);
+        let is_for_current_join =
+            message.join_ref.is_none() || message.join_ref.as_deref() == record.current_join_ref();
+        match inbound::reply_status(message) {
+            Some("ok") if is_for_current_join && extension == Some("postgres_changes") => {
+                vec![Effect::Deliver(
+                    channel,
+                    Delivery::Event(RealtimeChannelEvent::PostgresChangesReady),
+                )]
+            }
+            _ => Vec::new(),
+        }
     }
 
     /// Keeps `bindings` as the Postgres changes streams of `channel`, for

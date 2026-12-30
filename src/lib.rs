@@ -52,6 +52,7 @@ mod broadcast;
 mod broadcast_options;
 mod channel;
 mod channel_configuration;
+mod channel_event;
 mod client;
 mod endpoint;
 mod error;
@@ -70,9 +71,11 @@ mod transport;
 pub use broadcast::{BroadcastEvent, BroadcastMessage, BroadcastPayload, TypedBroadcastMessage};
 pub use broadcast_options::BroadcastOptions;
 pub use channel::{
-    Broadcasts, ChannelStatusChanges, PostgresChanges, RealtimeChannel, TypedBroadcasts,
+    Broadcasts, ChannelEvents, ChannelStatusChanges, PostgresChanges, RealtimeChannel,
+    TypedBroadcasts,
 };
 pub use channel_configuration::{BroadcastReplay, RealtimeChannelConfiguration};
+pub use channel_event::RealtimeChannelEvent;
 pub use client::{Heartbeats, RealtimeClient, RealtimeClientBuilder, StatusChanges};
 pub use error::{ErrorKind, RealtimeError, Result};
 pub use futures_core;

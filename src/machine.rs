@@ -26,7 +26,8 @@ use serde_json::{Map, Value};
 
 use crate::{
     BroadcastMessage, HeartbeatEvent, PostgresChange, PostgresChangesOptions,
-    RealtimeChannelConfiguration, RealtimeChannelStatus, RealtimeClientStatus, RealtimeError,
+    RealtimeChannelConfiguration, RealtimeChannelEvent, RealtimeChannelStatus,
+    RealtimeClientStatus, RealtimeError,
     postgres_change::ServerPostgresBinding,
     protocol::{DecodedBroadcast, FramePayload, Message},
 };
@@ -330,6 +331,9 @@ pub(crate) enum Delivery {
         /// The bindings the server echoed whose ids the change names.
         matched: Vec<ServerPostgresBinding>,
     },
+    /// An event the server reports about the channel, for its event
+    /// streams.
+    Event(RealtimeChannelEvent),
 }
 
 /// The state of the connection.

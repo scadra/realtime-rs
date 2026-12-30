@@ -3,8 +3,8 @@
 
 use super::*;
 use crate::{
-    PostgresChange, PostgresChangeEvent, PostgresChangesOptions, machine::Delivery,
-    postgres_change::ServerPostgresBinding,
+    PostgresChange, PostgresChangeEvent, PostgresChangesOptions, RealtimeChannelEvent,
+    machine::Delivery, postgres_change::ServerPostgresBinding,
 };
 
 // On wasm32 the tests run in Node and in Chrome under wasm-bindgen-test.
@@ -496,5 +496,67 @@ fn joins_with_the_changed_bindings_on_its_next_join() {
             ),
             schedule_join_timeout("2"),
         ]
+    );
+}
+
+/// The server's `system` report with `status` on the Postgres changes of
+/// the join `join_ref`.
+fn system(join_ref: Option<&str>, status: &str, extension: &str) -> Event {
+    server_message(
+        join_ref,
+        None,
+        "system",
+        json!({"status": status, "extension": extension, "message": "Subscribed to PostgreSQL", "channel": TOPIC}),
+    )
+}
+
+/// The ready event for the channel under test.
+fn ready() -> Effect {
+    Effect::Deliver(
+        CHANNEL,
+        Delivery::Event(RealtimeChannelEvent::PostgresChangesReady),
+    )
+}
+
+#[test]
+fn reports_the_postgres_changes_of_a_subscribed_channel_ready() {
+    let mut harness = subscribed_with(json!([echoed_todo_inserts()]));
+    assert_eq!(
+        harness.handle(system(Some("1"), "ok", "postgres_changes")),
+        [ready()]
+    );
+}
+
+#[test]
+fn reports_ready_a_system_message_without_a_join_ref() {
+    let mut harness = subscribed_with(json!([echoed_todo_inserts()]));
+    assert_eq!(
+        harness.handle(system(None, "ok", "postgres_changes")),
+        [ready()]
+    );
+}
+
+#[test]
+fn ignores_a_system_message_of_an_earlier_join() {
+    let mut harness = subscribed_with(json!([echoed_todo_inserts()]));
+    assert_eq!(
+        harness.handle(system(Some("9"), "ok", "postgres_changes")),
+        []
+    );
+}
+
+#[test]
+fn ignores_a_system_ok_of_another_extension_on_a_subscribed_channel() {
+    let mut harness = subscribed_with(json!([echoed_todo_inserts()]));
+    assert_eq!(harness.handle(system(Some("1"), "ok", "broadcast")), []);
+}
+
+#[test]
+fn ignores_a_system_ok_for_the_join_a_leave_ends() {
+    let mut harness = subscribed_with(json!([echoed_todo_inserts()]));
+    harness.handle(unsubscribe(WaiterId(3)));
+    assert_eq!(
+        harness.handle(system(Some("1"), "ok", "postgres_changes")),
+        []
     );
 }

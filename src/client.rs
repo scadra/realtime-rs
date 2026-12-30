@@ -18,8 +18,9 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::{
     BroadcastMessage, ErrorKind, HeartbeatEvent, PostgresChange, PostgresChangesOptions,
-    RealtimeChannel, RealtimeChannelConfiguration, RealtimeChannelStatus, RealtimeClientStatus,
-    RealtimeError, RealtimeServerLogLevel, Result, WebSocketTransport, endpoint,
+    RealtimeChannel, RealtimeChannelConfiguration, RealtimeChannelEvent, RealtimeChannelStatus,
+    RealtimeClientStatus, RealtimeError, RealtimeServerLogLevel, Result, WebSocketTransport,
+    endpoint,
     http::Http,
     machine::{AccessToken, ChannelId, Delivery, Options, Outcome, WaiterId},
     shell::{self, Input, Shared, Shell},
@@ -128,8 +129,8 @@ pub(crate) struct Registry {
 }
 
 /// A live channel, the subscribers of its status, those of its broadcasts
-/// with the event each one listens to, and those of its Postgres changes
-/// with their options, in the order they were opened.
+/// with the event each one listens to, those of its Postgres changes with
+/// their options, in the order they were opened, and those of its events.
 struct Registered {
     channel: RealtimeChannel,
     subscribers: Vec<mpsc::UnboundedSender<RealtimeChannelStatus>>,
@@ -138,6 +139,7 @@ struct Registered {
         PostgresChangesOptions,
         mpsc::UnboundedSender<PostgresChange>,
     )>,
+    events: Vec<mpsc::UnboundedSender<RealtimeChannelEvent>>,
 }
 
 impl Registry {
@@ -207,6 +209,25 @@ impl Registry {
         true
     }
 
+    /// Adds `subscriber` to the events of `channel`. A spent channel drops
+    /// it, which ends its stream.
+    pub(crate) fn listen_events(
+        &mut self,
+        channel: &RealtimeChannel,
+        subscriber: mpsc::UnboundedSender<RealtimeChannelEvent>,
+    ) {
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.channel.is(channel))
+        {
+            // A stream whose consumer is gone leaves here too, so a quiet
+            // channel does not keep them.
+            entry.events.retain(|subscriber| !subscriber.is_closed());
+            entry.events.push(subscriber);
+        }
+    }
+
     /// The options of the open Postgres changes streams of `channel`, in
     /// the order they were opened, which its join sends, as
     /// supabase-swift's `joinSnapshot`. A stream whose consumer is gone
@@ -263,6 +284,9 @@ impl Registry {
                     }
                 });
             }
+            Delivery::Event(event) => entry
+                .events
+                .retain(|subscriber| subscriber.send(event.clone()).is_ok()),
         }
     }
 
@@ -446,6 +470,7 @@ impl RealtimeClient {
             subscribers: Vec::new(),
             broadcasts: Vec::new(),
             postgres: Vec::new(),
+            events: Vec::new(),
         });
         let _ = self.inner.inbox.send(Input::ChannelCreated(id));
         channel
@@ -992,6 +1017,7 @@ mod tests {
             subscribers: Vec::new(),
             broadcasts: Vec::new(),
             postgres: Vec::new(),
+            events: Vec::new(),
         });
         (registry, channel)
     }
@@ -1031,6 +1057,16 @@ mod tests {
         registry.listen(&channel, "chat".to_owned(), kept);
         registry.deliver(ChannelId(1), broadcast("cursor"));
         assert_eq!(registry.entries[0].broadcasts.len(), 1);
+    }
+
+    #[test]
+    fn forgets_a_dropped_event_stream_once_another_is_asked() {
+        let (mut registry, channel) = registry_with_a_channel();
+        let (dropped, _) = mpsc::unbounded_channel();
+        registry.listen_events(&channel, dropped);
+        let (kept, _events) = mpsc::unbounded_channel();
+        registry.listen_events(&channel, kept);
+        assert_eq!(registry.entries[0].events.len(), 1);
     }
 
     /// The inserts on `public.todos`.

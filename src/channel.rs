@@ -17,8 +17,8 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::{
     BroadcastEvent, BroadcastMessage, BroadcastOptions, PostgresChange, PostgresChangesOptions,
-    RealtimeChannelConfiguration, RealtimeChannelStatus, RealtimeError, Result,
-    TypedBroadcastMessage,
+    RealtimeChannelConfiguration, RealtimeChannelEvent, RealtimeChannelStatus, RealtimeError,
+    Result, TypedBroadcastMessage,
     broadcast::checked_event,
     client::{Inner, JOIN_TIMEOUT, Registry, wait},
     machine::{ChannelId, Outcome, WaiterId},
@@ -213,6 +213,19 @@ impl RealtimeChannel {
             }
         }
         PostgresChanges { changes }
+    }
+
+    /// The events the server reports about the channel from now, such as
+    /// [`RealtimeChannelEvent::PostgresChangesReady`] once its Postgres
+    /// changes are set up. The stream keeps every event until it is read.
+    /// It ends once the channel is removed or the client is gone, and at
+    /// once on a removed channel.
+    pub fn events(&self) -> ChannelEvents {
+        let (subscriber, events) = mpsc::unbounded_channel();
+        if let Some(client) = self.inner.client.upgrade() {
+            client.registry().listen_events(self, subscriber);
+        }
+        ChannelEvents { events }
     }
 
     /// Sends `payload` to the channel's subscribers as the broadcast
@@ -741,6 +754,29 @@ impl ChannelStatusChanges {
     /// is gone.
     pub async fn next(&mut self) -> Option<RealtimeChannelStatus> {
         self.changes.recv().await
+    }
+}
+
+/// The events the server reports about a [`RealtimeChannel`], from
+/// [`RealtimeChannel::events`].
+#[derive(Debug)]
+pub struct ChannelEvents {
+    events: mpsc::UnboundedReceiver<RealtimeChannelEvent>,
+}
+
+impl ChannelEvents {
+    /// The next event, or `None` once the channel is removed or the client
+    /// is gone.
+    pub async fn next(&mut self) -> Option<RealtimeChannelEvent> {
+        self.events.recv().await
+    }
+}
+
+impl Stream for ChannelEvents {
+    type Item = RealtimeChannelEvent;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.events.poll_recv(cx)
     }
 }
 

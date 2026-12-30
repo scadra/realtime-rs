@@ -11,8 +11,8 @@ use crate::{
 
 impl Machine {
     /// Routes a message from the server: heartbeat replies on the `phoenix`
-    /// topic, then the close, the error and the join reply of a channel,
-    /// then the frames of a live channel.
+    /// topic, then the close, the error, the `system` report and the join
+    /// reply of a channel, then the frames of a live channel.
     pub(super) fn receive(&mut self, message: Message) -> Vec<Effect> {
         if message.topic == "phoenix" {
             return self.receive_heartbeat_reply(&message);
@@ -20,6 +20,7 @@ impl Machine {
         match message.event.as_str() {
             "phx_close" => self.receive_close(&message),
             "phx_error" => self.receive_channel_error(&message),
+            "system" => self.receive_system(&message),
             "phx_reply" => {
                 let pushed = message.ref_.as_deref().and_then(|ref_| {
                     Some((ref_, self.channel_awaiting_reply(&message.topic, ref_)?))

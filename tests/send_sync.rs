@@ -6,13 +6,13 @@ use std::future::Future;
 
 use supabase_realtime::{
     BroadcastMessage, BroadcastOptions, BroadcastPayload, BroadcastReplay, Broadcasts,
-    ChannelStatusChanges, ErrorKind, HeartbeatEvent, Heartbeats, PostgresChange,
+    ChannelEvents, ChannelStatusChanges, ErrorKind, HeartbeatEvent, Heartbeats, PostgresChange,
     PostgresChangeEvent, PostgresChangeKind, PostgresChanges, PostgresChangesOptions,
     PostgresColumn, PostgresRow, RealtimeChannel, RealtimeChannelConfiguration,
-    RealtimeChannelStatus, RealtimeClient, RealtimeClientBuilder, RealtimeClientStatus,
-    RealtimeError, RealtimePostgresFilter, RealtimePostgresIsValue, RealtimeServerLogLevel,
-    StatusChanges, TypedBroadcastMessage, TypedBroadcasts, WebSocketConnection, WebSocketEvent,
-    WebSocketFrame,
+    RealtimeChannelEvent, RealtimeChannelStatus, RealtimeClient, RealtimeClientBuilder,
+    RealtimeClientStatus, RealtimeError, RealtimePostgresFilter, RealtimePostgresIsValue,
+    RealtimeServerLogLevel, StatusChanges, TypedBroadcastMessage, TypedBroadcasts,
+    WebSocketConnection, WebSocketEvent, WebSocketFrame,
 };
 // On wasm32 the tests run in Node and in Chrome under wasm-bindgen-test.
 #[cfg(target_arch = "wasm32")]
@@ -38,6 +38,7 @@ fn the_public_types_are_send_and_sync() {
     send_sync::<BroadcastMessage>();
     send_sync::<BroadcastPayload>();
     send_sync::<Broadcasts>();
+    send_sync::<ChannelEvents>();
     send_sync::<ChannelStatusChanges>();
     send_sync::<ErrorKind>();
     send_sync::<HeartbeatEvent>();
@@ -51,6 +52,7 @@ fn the_public_types_are_send_and_sync() {
     send_sync::<RealtimeServerLogLevel>();
     send_sync::<StatusChanges>();
     send_sync::<RealtimeChannelConfiguration>();
+    send_sync::<RealtimeChannelEvent>();
     send_sync::<BroadcastReplay>();
     send_sync::<BroadcastOptions>();
     send_sync::<PostgresChange>();

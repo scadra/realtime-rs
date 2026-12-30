@@ -13,7 +13,7 @@ use futures_util::{FutureExt, SinkExt};
 use serde_json::{Value, json};
 use supabase_realtime::{
     BroadcastEvent, BroadcastOptions, BroadcastPayload, ErrorKind, PostgresChangeEvent,
-    PostgresChangeKind, PostgresChangesOptions, RealtimeChannelConfiguration,
+    PostgresChangeKind, PostgresChangesOptions, RealtimeChannelConfiguration, RealtimeChannelEvent,
     RealtimeChannelStatus, RealtimeClient, RealtimeClientStatus, RealtimePostgresFilter,
 };
 use tokio::time::timeout;
@@ -2052,4 +2052,61 @@ async fn rejoins_with_a_postgres_changes_stream_opened_after_the_subscribe() {
         ),
         "{leave} {join}"
     );
+}
+
+/// Sends the server's `system` report with `status` on the Postgres changes
+/// of the join `join_ref` of `room:lobby`.
+async fn system(socket: &mut ServerSocket, join_ref: &str, status: &str, message: &str) {
+    let system = json!([
+        join_ref,
+        null,
+        "realtime:room:lobby",
+        "system",
+        {"status": status, "extension": "postgres_changes", "message": message, "channel": "room:lobby"}
+    ]);
+    socket
+        .send(Message::text(system.to_string()))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn streams_the_ready_event_of_the_postgres_changes() {
+    use futures_util::StreamExt;
+
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let _todos = channel.postgres_changes(todo_inserts());
+    let mut events = channel.events();
+    let (subscribed, mut socket) = tokio::join!(channel.subscribe(), accept_and_confirm(&server));
+    subscribed.unwrap();
+    system(&mut socket, "1", "ok", "Subscribed to PostgreSQL").await;
+    assert_eq!(
+        timeout(WAIT, StreamExt::next(&mut events)).await.unwrap(),
+        Some(RealtimeChannelEvent::PostgresChangesReady)
+    );
+}
+
+#[tokio::test]
+async fn ends_the_events_of_a_removed_channel() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let mut events = channel.events();
+    timeout(WAIT, client.remove_channel(&channel))
+        .await
+        .unwrap();
+    assert_eq!(timeout(WAIT, events.next()).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn ends_at_once_the_events_asked_of_a_removed_channel() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    timeout(WAIT, client.remove_channel(&channel))
+        .await
+        .unwrap();
+    assert_eq!(timeout(WAIT, channel.events().next()).await.unwrap(), None);
 }
