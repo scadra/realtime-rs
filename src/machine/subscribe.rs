@@ -411,7 +411,9 @@ impl Machine {
     /// Applies a `system` message, the server's report on the join's
     /// Postgres changes, as supabase-swift's `receiveSystem`: an `ok` for
     /// the current join confirms it when its reply has not come yet, and
-    /// tells the channel's event streams that the changes are ready.
+    /// tells the channel's event streams that the changes are ready. A
+    /// Postgres changes error only tells those streams, with the server's
+    /// reason: the channel stays as it is.
     ///
     /// The message goes to the channel its `join_ref` names, or to the live
     /// channel of its topic when it has none.
@@ -435,6 +437,25 @@ impl Machine {
                     ));
                 }
                 effects
+            }
+            Some("error") if extension == Some("postgres_changes") => {
+                // The join stands, so broadcasts keep working.
+                tracing::error!(
+                    "Channel '{}' reported an error",
+                    super::topic(&record.wire_topic)
+                );
+                let reason = message
+                    .payload
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .map_or_else(
+                        || Value::Object(message.payload.clone()).to_string(),
+                        str::to_owned,
+                    );
+                vec![Effect::Deliver(
+                    channel,
+                    Delivery::Event(RealtimeChannelEvent::PostgresChangesFailed(reason)),
+                )]
             }
             _ => Vec::new(),
         }

@@ -2143,3 +2143,27 @@ async fn returns_from_subscribe_on_a_system_ok_before_the_join_reply() {
         )
     );
 }
+
+#[tokio::test]
+async fn streams_the_failure_of_the_postgres_changes_and_stays_subscribed() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let _todos = channel.postgres_changes(todo_inserts());
+    let mut events = channel.events();
+    let (subscribed, mut socket) = tokio::join!(channel.subscribe(), accept_and_confirm(&server));
+    subscribed.unwrap();
+    system(&mut socket, "1", "error", "Unable to subscribe to changes").await;
+    assert_eq!(
+        (
+            timeout(WAIT, events.next()).await.unwrap(),
+            channel.status()
+        ),
+        (
+            Some(RealtimeChannelEvent::PostgresChangesFailed(
+                "Unable to subscribe to changes".to_owned()
+            )),
+            RealtimeChannelStatus::Subscribed
+        )
+    );
+}

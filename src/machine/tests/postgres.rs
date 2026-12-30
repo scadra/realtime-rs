@@ -772,3 +772,113 @@ fn keeps_waiting_to_rejoin_on_a_system_message_of_a_join_it_does_not_know() {
         ]
     );
 }
+
+/// The server's `system` error on the Postgres changes of the join
+/// `join_ref`, with `payload` merged in.
+fn postgres_error(join_ref: Option<&str>, payload: Value) -> Event {
+    let mut message = json!({"status": "error", "extension": "postgres_changes", "channel": TOPIC});
+    if let (Some(message), Value::Object(payload)) = (message.as_object_mut(), payload) {
+        message.extend(payload);
+    }
+    server_message(join_ref, None, "system", message)
+}
+
+/// The failed event for the channel under test, for `reason`.
+fn failed(reason: &str) -> Effect {
+    Effect::Deliver(
+        CHANNEL,
+        Delivery::Event(RealtimeChannelEvent::PostgresChangesFailed(
+            reason.to_owned(),
+        )),
+    )
+}
+
+#[test]
+fn reports_the_reason_of_a_postgres_changes_error_on_a_subscribed_channel() {
+    let mut harness = subscribed_with(json!([echoed_todo_inserts()]));
+    assert_eq!(
+        harness.handle(postgres_error(Some("1"), json!({"message": "boom"}))),
+        [failed("boom")]
+    );
+    assert_eq!(
+        harness.handle(insert(json!([7]))),
+        [Effect::Deliver(
+            CHANNEL,
+            Delivery::PostgresChange {
+                change: inserted(),
+                matched: vec![todo_inserts_binding()],
+            }
+        )]
+    );
+}
+
+#[test]
+fn reports_a_postgres_changes_error_without_a_message_as_its_payload() {
+    let mut harness = subscribed_with(json!([echoed_todo_inserts()]));
+    assert_eq!(
+        harness.handle(postgres_error(Some("1"), json!({}))),
+        [failed(
+            r#"{"channel":"room:lobby","extension":"postgres_changes","status":"error"}"#
+        )]
+    );
+}
+
+#[test]
+fn reports_a_postgres_changes_error_before_the_reply_and_keeps_joining() {
+    let mut harness = joining_with_todo_inserts();
+    assert_eq!(
+        harness.handle(postgres_error(Some("1"), json!({"message": "boom"}))),
+        [failed("boom")]
+    );
+    assert_eq!(
+        harness.handle(reply("1", "ok", json!({}))),
+        [
+            Effect::Resume(WaiterId(2), Outcome::Success),
+            channel_status(RealtimeChannelStatus::Subscribed),
+            cancel_join_timeout("1"),
+        ]
+    );
+}
+
+#[test]
+fn reports_a_postgres_changes_error_during_the_rejoin_wait_and_keeps_waiting() {
+    let mut harness = waiting_to_retry();
+    assert_eq!(
+        harness.handle(postgres_error(Some("1"), json!({"message": "boom"}))),
+        [failed("boom")]
+    );
+    assert_eq!(
+        harness.handle(Event::TimerFired(REJOIN)),
+        [
+            channel_status(RealtimeChannelStatus::Subscribing { attempt: 2 }),
+            join_with_bindings(
+                "2",
+                json!([{"event": "INSERT", "schema": "public", "table": "todos"}])
+            ),
+            schedule_join_timeout("2"),
+        ]
+    );
+}
+
+#[test]
+fn ignores_a_postgres_changes_error_of_a_join_it_does_not_know() {
+    let mut harness = subscribed_with(json!([echoed_todo_inserts()]));
+    assert_eq!(
+        harness.handle(postgres_error(Some("9"), json!({"message": "boom"}))),
+        []
+    );
+}
+
+#[test]
+fn ignores_a_system_error_of_another_extension_on_a_subscribed_channel() {
+    let mut harness = subscribed_with(json!([echoed_todo_inserts()]));
+    assert_eq!(
+        harness.handle(server_message(
+            Some("1"),
+            None,
+            "system",
+            json!({"status": "error", "extension": "broadcast", "message": "boom"})
+        )),
+        []
+    );
+}
