@@ -41,6 +41,66 @@ impl RealtimePostgresFilter {
         RealtimePostgresFilter::condition(column, "eq", &value)
     }
 
+    /// Matches the rows whose `column` does not equal `value`:
+    /// `column=neq.value`.
+    pub fn neq<C, V>(column: C, value: V) -> RealtimePostgresFilter
+    where
+        C: Into<String>,
+        V: RealtimePostgresFilterValue,
+    {
+        RealtimePostgresFilter::condition(column, "neq", &value)
+    }
+
+    /// Matches the rows whose `column` is greater than `value`:
+    /// `column=gt.value`.
+    pub fn gt<C, V>(column: C, value: V) -> RealtimePostgresFilter
+    where
+        C: Into<String>,
+        V: RealtimePostgresFilterValue,
+    {
+        RealtimePostgresFilter::condition(column, "gt", &value)
+    }
+
+    /// Matches the rows whose `column` is greater than or equal to `value`:
+    /// `column=gte.value`.
+    pub fn gte<C, V>(column: C, value: V) -> RealtimePostgresFilter
+    where
+        C: Into<String>,
+        V: RealtimePostgresFilterValue,
+    {
+        RealtimePostgresFilter::condition(column, "gte", &value)
+    }
+
+    /// Matches the rows whose `column` is less than `value`:
+    /// `column=lt.value`.
+    pub fn lt<C, V>(column: C, value: V) -> RealtimePostgresFilter
+    where
+        C: Into<String>,
+        V: RealtimePostgresFilterValue,
+    {
+        RealtimePostgresFilter::condition(column, "lt", &value)
+    }
+
+    /// Matches the rows whose `column` is less than or equal to `value`:
+    /// `column=lte.value`.
+    pub fn lte<C, V>(column: C, value: V) -> RealtimePostgresFilter
+    where
+        C: Into<String>,
+        V: RealtimePostgresFilterValue,
+    {
+        RealtimePostgresFilter::condition(column, "lte", &value)
+    }
+
+    /// Matches the rows whose `column` is distinct from `value`, an
+    /// inequality that treats null as a value: `column=isdistinct.value`.
+    pub fn is_distinct<C, V>(column: C, value: V) -> RealtimePostgresFilter
+    where
+        C: Into<String>,
+        V: RealtimePostgresFilterValue,
+    {
+        RealtimePostgresFilter::condition(column, "isdistinct", &value)
+    }
+
     /// The condition `column=operator.value`.
     fn condition<C, V>(column: C, operator: &str, value: &V) -> RealtimePostgresFilter
     where
@@ -122,5 +182,41 @@ mod tests {
     fn takes_an_owned_string_as_its_value() {
         let filter = rendered(RealtimePostgresFilter::eq("column", String::from("value")));
         assert_eq!(filter, "column=eq.value", "{filter:?}");
+    }
+
+    #[test]
+    fn renders_a_neq_condition() {
+        let filter = rendered(RealtimePostgresFilter::neq("column", "value"));
+        assert_eq!(filter, "column=neq.value", "{filter:?}");
+    }
+
+    #[test]
+    fn renders_a_gt_condition() {
+        let filter = rendered(RealtimePostgresFilter::gt("column", "value"));
+        assert_eq!(filter, "column=gt.value", "{filter:?}");
+    }
+
+    #[test]
+    fn renders_a_gte_condition() {
+        let filter = rendered(RealtimePostgresFilter::gte("column", "value"));
+        assert_eq!(filter, "column=gte.value", "{filter:?}");
+    }
+
+    #[test]
+    fn renders_an_lt_condition() {
+        let filter = rendered(RealtimePostgresFilter::lt("column", "value"));
+        assert_eq!(filter, "column=lt.value", "{filter:?}");
+    }
+
+    #[test]
+    fn renders_an_lte_condition() {
+        let filter = rendered(RealtimePostgresFilter::lte("column", "value"));
+        assert_eq!(filter, "column=lte.value", "{filter:?}");
+    }
+
+    #[test]
+    fn renders_an_isdistinct_condition() {
+        let filter = rendered(RealtimePostgresFilter::is_distinct("value", "1"));
+        assert_eq!(filter, "value=isdistinct.1", "{filter:?}");
     }
 }
