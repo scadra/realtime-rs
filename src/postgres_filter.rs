@@ -6,7 +6,10 @@
 /// supabase-swift's `RealtimePostgresFilter`.
 ///
 /// A filter is a `column=operator.value` condition that the server
-/// evaluates, such as `id=eq.1`. It turns into the string that
+/// evaluates, such as `id=eq.1`. A value that holds `,`, `(`, `)`, `"` or
+/// `\`, or has whitespace at either end, is double-quoted and escaped as
+/// PostgREST does, so that the server's filter parser reads it whole. A
+/// filter turns into the string that
 /// [`PostgresChangesOptions::filter`](crate::PostgresChangesOptions::filter)
 /// takes.
 ///
@@ -165,7 +168,10 @@ impl RealtimePostgresFilter {
         RealtimePostgresFilter {
             repr: Repr::Condition {
                 column: column.into(),
-                expr: format!("{operator}.{}", value.realtime_filter_value()),
+                expr: format!(
+                    "{operator}.{}",
+                    escape_filter_value(&value.realtime_filter_value())
+                ),
             },
         }
     }
@@ -178,6 +184,23 @@ impl From<RealtimePostgresFilter> for String {
         match filter.repr {
             Repr::Condition { column, expr } => format!("{column}={expr}"),
         }
+    }
+}
+
+/// The characters that make a filter value need quotes, as supabase-swift's
+/// `postgrestReservedCharacters`.
+const RESERVED_CHARACTERS: [char; 5] = [',', '(', ')', '"', '\\'];
+
+/// Escapes `raw` for the server's filter parser, as supabase-swift's
+/// `escapePostgRESTFilterValue`: a value that holds a reserved character or
+/// has whitespace at either end is double-quoted, with `\` and `"` escaped by
+/// a backslash.
+fn escape_filter_value(raw: &str) -> String {
+    if raw.contains(RESERVED_CHARACTERS) || raw.trim() != raw {
+        let escaped = raw.replace('\\', "\\\\").replace('"', "\\\"");
+        format!("\"{escaped}\"")
+    } else {
+        raw.to_owned()
     }
 }
 
@@ -214,7 +237,8 @@ impl RealtimePostgresIsValue {
 ///
 /// Implement it for a type of the app by returning the value's text.
 pub trait RealtimePostgresFilterValue {
-    /// The value as it appears in the filter.
+    /// The value as it appears in the filter, before the filter quotes and
+    /// escapes it.
     fn realtime_filter_value(&self) -> String;
 }
 
@@ -463,5 +487,59 @@ mod tests {
             ],
             "{filters:?}"
         );
+    }
+
+    #[test]
+    fn quotes_a_value_that_holds_a_reserved_character_or_edge_whitespace() {
+        let filters = [
+            rendered(RealtimePostgresFilter::eq("name", "a,b")),
+            rendered(RealtimePostgresFilter::eq("name", "a(b)")),
+            rendered(RealtimePostgresFilter::eq("name", " a")),
+            rendered(RealtimePostgresFilter::eq("name", "a\n")),
+        ];
+        assert_eq!(
+            filters,
+            [
+                r#"name=eq."a,b""#,
+                r#"name=eq."a(b)""#,
+                r#"name=eq." a""#,
+                "name=eq.\"a\n\"",
+            ],
+            "{filters:?}"
+        );
+    }
+
+    #[test]
+    fn escapes_the_quotes_and_backslashes_of_a_quoted_value() {
+        let filter = rendered(RealtimePostgresFilter::eq("name", r#"a"b\c"#));
+        assert_eq!(filter, r#"name=eq."a\"b\\c""#, "{filter:?}");
+    }
+
+    #[test]
+    fn quotes_a_value_that_holds_a_single_reserved_character() {
+        let filters = [
+            rendered(RealtimePostgresFilter::eq("name", "a(b")),
+            rendered(RealtimePostgresFilter::eq("name", "a)")),
+            rendered(RealtimePostgresFilter::eq("name", r#"a"b"#)),
+            rendered(RealtimePostgresFilter::eq("name", r"a\b")),
+            rendered(RealtimePostgresFilter::eq("name", "a ")),
+        ];
+        assert_eq!(
+            filters,
+            [
+                r#"name=eq."a(b""#,
+                r#"name=eq."a)""#,
+                r#"name=eq."a\"b""#,
+                r#"name=eq."a\\b""#,
+                r#"name=eq."a ""#,
+            ],
+            "{filters:?}"
+        );
+    }
+
+    #[test]
+    fn leaves_a_value_with_inner_whitespace_unquoted() {
+        let filter = rendered(RealtimePostgresFilter::eq("name", "a b"));
+        assert_eq!(filter, "name=eq.a b", "{filter:?}");
     }
 }
