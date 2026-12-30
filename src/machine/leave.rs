@@ -338,14 +338,14 @@ impl Machine {
     }
 
     /// Ends the join that the server closed: a leave is over, and any other
-    /// join ends. A join in flight fails with
-    /// [`ErrorKind::ChannelClosedByServer`](crate::ErrorKind::ChannelClosedByServer).
+    /// join ends.
     ///
     /// `shutdown` is the error of the server's `system` error on the
-    /// current join: the server shut the channel down, so a subscribed
-    /// channel fails with the server's reason, and so do its pushes.
-    /// Without one, a subscribed channel is unsubscribed, and its pushes
-    /// waiting for a reply fail with `ChannelClosedByServer`.
+    /// current join: the server shut the channel down, so the channel fails
+    /// with the server's reason, and so do its subscribe callers and pushes.
+    /// Without one, a join in flight fails with `ChannelClosedByServer`, and
+    /// a subscribed channel is unsubscribed. The pushes waiting for a reply
+    /// fail with `ChannelClosedByServer` too.
     fn end_join_closed_by_server(
         &mut self,
         channel: ChannelId,
@@ -362,7 +362,7 @@ impl Machine {
             | Phase::RefreshingToken { .. }
             | Phase::Joining { .. }
             | Phase::WaitingToRetry { .. } => {
-                let error = RealtimeError::channel_closed_by_server();
+                let error = shutdown.unwrap_or_else(RealtimeError::channel_closed_by_server);
                 self.end_join(
                     channel,
                     Outcome::Failure(error.clone()),

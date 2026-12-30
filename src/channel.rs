@@ -657,7 +657,9 @@ impl RealtimeChannel {
     /// for a refused token; with the connection's error when the client
     /// cannot connect; with
     /// [`ErrorKind::ChannelClosedByServer`](crate::ErrorKind::ChannelClosedByServer)
-    /// when the server closes the channel during the join; and with
+    /// when the server closes the channel during the join, or with
+    /// [`ErrorKind::ChannelClosed`](crate::ErrorKind::ChannelClosed) and its
+    /// reason when it shuts the channel down then; and with
     /// [`ErrorKind::NotConnected`](crate::ErrorKind::NotConnected) when
     /// [`RealtimeClient::disconnect`](crate::RealtimeClient::disconnect)
     /// interrupts it or the client is gone; with

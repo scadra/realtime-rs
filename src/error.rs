@@ -56,10 +56,11 @@ pub enum ErrorKind {
     /// closed the channel (`phx_close`), as on the project's
     /// messages-per-second limit. The channel's last status is
     /// [`RealtimeChannelStatus::Failed`](crate::RealtimeChannelStatus::Failed)
-    /// with this kind, and its pushes waiting for a reply fail with it.
-    /// [`RealtimeError::message`] is the server's reason, such as
-    /// `"Too many messages per second"`. The channel is spent: get a new one
-    /// from [`RealtimeClient::channel`](crate::RealtimeClient::channel) to
+    /// with this kind, and a subscribe in flight or a push waiting for a
+    /// reply fails with it. [`RealtimeError::message`] is the server's
+    /// reason, such as `"Too many messages per second"`. The channel is
+    /// spent: get a new one from
+    /// [`RealtimeClient::channel`](crate::RealtimeClient::channel) to
     /// subscribe again.
     ChannelClosed,
     /// [`RealtimeClient::remove_channel`](crate::RealtimeClient::remove_channel)

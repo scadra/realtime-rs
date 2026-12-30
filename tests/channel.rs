@@ -2217,3 +2217,27 @@ async fn fails_a_subscribed_channel_that_the_server_shuts_down_with_its_reason()
         )
     );
 }
+
+#[tokio::test]
+async fn fails_the_subscribe_with_the_reason_the_server_shuts_the_join_down_for() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let shut = async {
+        let (mut socket, _) = server.accept().await;
+        let join = read_text(&mut socket).await;
+        shut_down(
+            &mut socket,
+            join[0].as_str().unwrap(),
+            "Node request timeout",
+        )
+        .await;
+        socket
+    };
+    let (subscribed, _socket) = tokio::join!(timeout(WAIT, channel.subscribe()), shut);
+    let error = subscribed.unwrap().unwrap_err();
+    assert_eq!(
+        (error.kind(), error.message()),
+        (ErrorKind::ChannelClosed, "Node request timeout")
+    );
+}

@@ -140,3 +140,57 @@ fn ends_the_leave_on_its_close_after_a_shutdown_reason() {
         ]
     );
 }
+
+#[test]
+fn fails_the_subscribe_with_the_reason_of_a_shutdown_during_the_join() {
+    let mut harness = Harness::connected(SocketId(1));
+    harness.handle(subscribe(WaiterId(2)));
+    let error = RealtimeError::channel_closed("Node request timeout");
+    assert_eq!(
+        harness.handle(shutdown("Node request timeout", Some("1"))),
+        []
+    );
+    assert_eq!(
+        harness.handle(close("1")),
+        [
+            Effect::Resume(WaiterId(2), Outcome::Failure(error.clone())),
+            channel_status(RealtimeChannelStatus::Failed(error)),
+            cancel_join_timeout("1"),
+            Effect::FinishChannel(CHANNEL),
+        ]
+    );
+}
+
+#[test]
+fn fails_the_subscribe_with_the_reason_of_a_shutdown_during_the_rejoin_wait() {
+    let mut harness = Harness::connected(SocketId(1));
+    harness.handle(subscribe(WaiterId(2)));
+    harness.handle(Event::TimerFired(join_timeout("1")));
+    let error = RealtimeError::channel_closed("Node request timeout");
+    harness.handle(shutdown("Node request timeout", Some("1")));
+    assert_eq!(
+        harness.handle(close("1")),
+        [
+            Effect::Resume(WaiterId(2), Outcome::Failure(error.clone())),
+            channel_status(RealtimeChannelStatus::Failed(error)),
+            Effect::Cancel(REJOIN),
+            Effect::FinishChannel(CHANNEL),
+        ]
+    );
+}
+
+#[test]
+fn fails_the_subscribe_as_closed_by_the_server_without_a_shutdown_reason() {
+    let mut harness = Harness::connected(SocketId(1));
+    harness.handle(subscribe(WaiterId(2)));
+    let error = RealtimeError::channel_closed_by_server();
+    assert_eq!(
+        harness.handle(close("1")),
+        [
+            Effect::Resume(WaiterId(2), Outcome::Failure(error.clone())),
+            channel_status(RealtimeChannelStatus::Failed(error)),
+            cancel_join_timeout("1"),
+            Effect::FinishChannel(CHANNEL),
+        ]
+    );
+}
