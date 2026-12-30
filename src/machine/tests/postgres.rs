@@ -636,3 +636,73 @@ fn rejoins_for_a_binding_added_during_a_join_confirmed_by_a_system_ok() {
         ]
     );
 }
+
+/// A machine whose join `"1"` with the inserts on `todos` a `system` ok
+/// confirmed before its reply.
+fn confirmed_by_system() -> Harness {
+    let mut harness = joining_with_todo_inserts();
+    harness.handle(system(Some("1"), "ok", "postgres_changes"));
+    harness
+}
+
+#[test]
+fn keeps_the_echoed_bindings_of_a_reply_after_a_system_confirmation() {
+    let mut harness = confirmed_by_system();
+    assert_eq!(
+        harness.handle(reply(
+            "1",
+            "ok",
+            json!({"postgres_changes": [echoed_todo_inserts()]})
+        )),
+        []
+    );
+    assert_eq!(
+        harness.handle(insert(json!([7]))),
+        [Effect::Deliver(
+            CHANNEL,
+            Delivery::PostgresChange {
+                change: inserted(),
+                matched: vec![todo_inserts_binding()],
+            }
+        )]
+    );
+}
+
+#[test]
+fn ignores_an_error_reply_after_a_system_confirmation() {
+    let mut harness = confirmed_by_system();
+    assert_eq!(
+        harness.handle(reply(
+            "1",
+            "error",
+            json!({"postgres_changes": [echoed_todo_inserts()]})
+        )),
+        []
+    );
+    assert_eq!(harness.handle(insert(json!([7]))), [unmatched_insert()]);
+}
+
+#[test]
+fn ignores_the_reply_to_another_join_after_a_system_confirmation() {
+    let mut harness = confirmed_by_system();
+    let Event::MessageReceived(mut message) = reply(
+        "4",
+        "ok",
+        json!({"postgres_changes": [echoed_todo_inserts()]}),
+    ) else {
+        unreachable!("a reply is a message");
+    };
+    message.join_ref = Some("1".to_owned());
+    assert_eq!(harness.handle(Event::MessageReceived(message)), []);
+    assert_eq!(harness.handle(insert(json!([7]))), [unmatched_insert()]);
+}
+
+#[test]
+fn keeps_no_echo_of_a_reply_that_is_not_a_list_after_a_system_confirmation() {
+    let mut harness = confirmed_by_system();
+    assert_eq!(
+        harness.handle(reply("1", "ok", json!({"postgres_changes": {}}))),
+        []
+    );
+    assert_eq!(harness.handle(insert(json!([7]))), [unmatched_insert()]);
+}

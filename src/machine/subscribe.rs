@@ -241,9 +241,9 @@ impl Machine {
         effects
     }
 
-    /// Applies a reply to the join in flight, or a late `ok` to the join
-    /// that timed out, on the channel of that join. Any other reply is left
-    /// alone.
+    /// Applies a reply to the join in flight, a late `ok` to the join that
+    /// timed out, or an `ok` to the join a `system` ok confirmed, on the
+    /// channel of that join. Any other reply is left alone.
     pub(super) fn receive_join_reply(&mut self, message: &Message) -> Vec<Effect> {
         let join_ref = message.join_ref.as_deref().or(message.ref_.as_deref());
         let (Some(channel), Some(ref_)) = (self.route(message, join_ref), message.ref_.as_deref())
@@ -273,6 +273,16 @@ impl Machine {
                 let mut effects = self.accept_join(channel, ref_, attempt, message);
                 effects.push(Effect::Cancel(TimerId::Rejoin { channel }));
                 effects
+            }
+            // A `system` ok confirmed the join before its reply: the reply
+            // still brings the bindings the server echoed.
+            Phase::Subscribed { join_ref } if join_ref == ref_ && status == Some("ok") => {
+                if let Ok(Some(changes)) = server_changes(message) {
+                    if let Some(record) = self.channels.get_mut(&channel) {
+                        record.server_changes = changes;
+                    }
+                }
+                Vec::new()
             }
             _ => Vec::new(),
         }
