@@ -1,6 +1,8 @@
 //! The typed filter of a `postgres_changes` stream, as supabase-swift's
 //! `RealtimePostgresFilter.swift` and `RealtimePostgresFilterValue.swift`.
 
+use std::collections::HashSet;
+
 /// A filter of the rows whose changes a
 /// [`PostgresChanges`](crate::PostgresChanges) stream receives, as
 /// supabase-swift's `RealtimePostgresFilter`.
@@ -143,6 +145,30 @@ impl RealtimePostgresFilter {
         V: RealtimePostgresFilterValue,
     {
         RealtimePostgresFilter::condition(column, "imatch", &value)
+    }
+
+    /// Matches the rows whose `column` is one of `values`:
+    /// `column=in.(a,b)`. A value that comes again is left out, so each
+    /// one is in the list once, in the order of its first time.
+    pub fn in_<C, I, V>(column: C, values: I) -> RealtimePostgresFilter
+    where
+        C: Into<String>,
+        I: IntoIterator<Item = V>,
+        V: RealtimePostgresFilterValue,
+    {
+        let mut seen = HashSet::new();
+        let items = values
+            .into_iter()
+            .map(|value| value.realtime_filter_value())
+            .filter(|value| seen.insert(value.clone()))
+            .map(|value| escape_filter_value(&value))
+            .collect::<Vec<_>>();
+        RealtimePostgresFilter {
+            repr: Repr::Condition {
+                column: column.into(),
+                expr: format!("in.({})", items.join(",")),
+            },
+        }
     }
 
     /// Matches the rows whose `column` `IS` `value`, as the SQL check:
@@ -541,5 +567,23 @@ mod tests {
     fn leaves_a_value_with_inner_whitespace_unquoted() {
         let filter = rendered(RealtimePostgresFilter::eq("name", "a b"));
         assert_eq!(filter, "name=eq.a b", "{filter:?}");
+    }
+
+    #[test]
+    fn renders_an_in_condition() {
+        let filter = rendered(RealtimePostgresFilter::in_("column", ["value1", "value2"]));
+        assert_eq!(filter, "column=in.(value1,value2)", "{filter:?}");
+    }
+
+    #[test]
+    fn leaves_out_the_values_of_an_in_condition_that_come_again() {
+        let filter = rendered(RealtimePostgresFilter::in_("status", ["a", "b", "a"]));
+        assert_eq!(filter, "status=in.(a,b)", "{filter:?}");
+    }
+
+    #[test]
+    fn quotes_an_element_of_an_in_condition_that_holds_a_reserved_character() {
+        let filter = rendered(RealtimePostgresFilter::in_("tag", ["a,b", "c"]));
+        assert_eq!(filter, r#"tag=in.("a,b",c)"#, "{filter:?}");
     }
 }
