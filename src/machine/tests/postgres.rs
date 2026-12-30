@@ -706,3 +706,69 @@ fn keeps_no_echo_of_a_reply_that_is_not_a_list_after_a_system_confirmation() {
     );
     assert_eq!(harness.handle(insert(json!([7]))), [unmatched_insert()]);
 }
+
+/// A machine whose join `"1"` with the inserts on `todos` timed out and
+/// that waits to rejoin.
+fn waiting_to_retry() -> Harness {
+    let mut harness = joining_with_todo_inserts();
+    harness.handle(Event::TimerFired(join_timeout("1")));
+    harness
+}
+
+#[test]
+fn confirms_the_join_that_timed_out_on_a_system_ok_during_the_rejoin_wait() {
+    let mut harness = waiting_to_retry();
+    assert_eq!(
+        harness.handle(system(Some("1"), "ok", "postgres_changes")),
+        [
+            Effect::Resume(WaiterId(2), Outcome::Success),
+            channel_status(RealtimeChannelStatus::Subscribed),
+            Effect::Cancel(REJOIN),
+            ready(),
+        ]
+    );
+}
+
+#[test]
+fn keeps_the_echoed_bindings_of_a_late_reply_after_a_system_ok_in_the_rejoin_wait() {
+    let mut harness = waiting_to_retry();
+    harness.handle(system(Some("1"), "ok", "postgres_changes"));
+    assert_eq!(
+        harness.handle(reply(
+            "1",
+            "ok",
+            json!({"postgres_changes": [echoed_todo_inserts()]})
+        )),
+        []
+    );
+    assert_eq!(
+        harness.handle(insert(json!([7]))),
+        [Effect::Deliver(
+            CHANNEL,
+            Delivery::PostgresChange {
+                change: inserted(),
+                matched: vec![todo_inserts_binding()],
+            }
+        )]
+    );
+}
+
+#[test]
+fn keeps_waiting_to_rejoin_on_a_system_message_of_a_join_it_does_not_know() {
+    let mut harness = waiting_to_retry();
+    assert_eq!(
+        harness.handle(system(Some("9"), "ok", "postgres_changes")),
+        []
+    );
+    assert_eq!(
+        harness.handle(Event::TimerFired(REJOIN)),
+        [
+            channel_status(RealtimeChannelStatus::Subscribing { attempt: 2 }),
+            join_with_bindings(
+                "2",
+                json!([{"event": "INSERT", "schema": "public", "table": "todos"}])
+            ),
+            schedule_join_timeout("2"),
+        ]
+    );
+}

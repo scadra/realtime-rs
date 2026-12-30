@@ -440,18 +440,31 @@ impl Machine {
         }
     }
 
-    /// Confirms the join in flight of `channel` on a `system` ok, which may
-    /// come before the join reply, and stops its timer, as supabase-swift's
-    /// `confirmJoinBySystem`. A subscribed channel stays as it is.
+    /// Confirms the current join of `channel` on a `system` ok, which may
+    /// come before the join reply, and stops the timer of its phase, as
+    /// supabase-swift's `confirmJoinBySystem`: the join in flight and its
+    /// timeout, or the join that timed out and the wait to rejoin. A
+    /// subscribed channel stays as it is.
     fn confirm_join_by_system(&mut self, channel: ChannelId) -> Vec<Effect> {
-        let Some(Phase::Joining { ref_, .. }) =
-            self.channels.get(&channel).map(|record| &record.phase)
-        else {
+        let Some(record) = self.channels.get(&channel) else {
             return Vec::new();
         };
-        let ref_ = ref_.clone();
+        let (ref_, timer) = match &record.phase {
+            Phase::Joining { ref_, .. } => (
+                ref_.clone(),
+                TimerId::JoinTimeout {
+                    channel,
+                    ref_: ref_.clone(),
+                },
+            ),
+            Phase::WaitingToRetry { .. } => match &record.timed_out_join_ref {
+                Some(ref_) => (ref_.clone(), TimerId::Rejoin { channel }),
+                None => return Vec::new(),
+            },
+            _ => return Vec::new(),
+        };
         let mut effects = self.confirm_join(channel, &ref_);
-        effects.push(Effect::Cancel(TimerId::JoinTimeout { channel, ref_ }));
+        effects.push(Effect::Cancel(timer));
         effects
     }
 
