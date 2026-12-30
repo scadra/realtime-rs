@@ -142,6 +142,20 @@ impl RealtimePostgresFilter {
         RealtimePostgresFilter::condition(column, "imatch", &value)
     }
 
+    /// Matches the rows whose `column` `IS` `value`, as the SQL check:
+    /// `column=is.null`. The value is never quoted.
+    pub fn is<C>(column: C, value: RealtimePostgresIsValue) -> RealtimePostgresFilter
+    where
+        C: Into<String>,
+    {
+        RealtimePostgresFilter {
+            repr: Repr::Condition {
+                column: column.into(),
+                expr: format!("is.{}", value.as_str()),
+            },
+        }
+    }
+
     /// The condition `column=operator.value`.
     fn condition<C, V>(column: C, operator: &str, value: &V) -> RealtimePostgresFilter
     where
@@ -163,6 +177,34 @@ impl From<RealtimePostgresFilter> for String {
     fn from(filter: RealtimePostgresFilter) -> String {
         match filter.repr {
             Repr::Condition { column, expr } => format!("{column}={expr}"),
+        }
+    }
+}
+
+/// The value of a [`RealtimePostgresFilter::is`] condition, as
+/// supabase-swift's `RealtimePostgresIsValue`: the SQL check
+/// `column IS NULL`, `TRUE`, `FALSE` or `UNKNOWN`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RealtimePostgresIsValue {
+    /// `IS NULL`.
+    Null,
+    /// `IS TRUE`.
+    True,
+    /// `IS FALSE`.
+    False,
+    /// `IS UNKNOWN`.
+    Unknown,
+}
+
+impl RealtimePostgresIsValue {
+    /// The value as the filter writes it, such as `"null"`.
+    fn as_str(self) -> &'static str {
+        match self {
+            RealtimePostgresIsValue::Null => "null",
+            RealtimePostgresIsValue::True => "true",
+            RealtimePostgresIsValue::False => "false",
+            RealtimePostgresIsValue::Unknown => "unknown",
         }
     }
 }
@@ -389,5 +431,37 @@ mod tests {
     fn writes_false_as_false() {
         let value = false.realtime_filter_value();
         assert_eq!(value, "false", "{value:?}");
+    }
+
+    #[test]
+    fn renders_each_is_condition() {
+        let filters = [
+            rendered(RealtimePostgresFilter::is(
+                "deleted_at",
+                RealtimePostgresIsValue::Null,
+            )),
+            rendered(RealtimePostgresFilter::is(
+                "active",
+                RealtimePostgresIsValue::True,
+            )),
+            rendered(RealtimePostgresFilter::is(
+                "active",
+                RealtimePostgresIsValue::False,
+            )),
+            rendered(RealtimePostgresFilter::is(
+                "state",
+                RealtimePostgresIsValue::Unknown,
+            )),
+        ];
+        assert_eq!(
+            filters,
+            [
+                "deleted_at=is.null",
+                "active=is.true",
+                "active=is.false",
+                "state=is.unknown",
+            ],
+            "{filters:?}"
+        );
     }
 }

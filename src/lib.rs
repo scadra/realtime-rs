@@ -80,7 +80,9 @@ pub use postgres_change::{
     PostgresChange, PostgresChangeEvent, PostgresChangeKind, PostgresChangesOptions,
     PostgresColumn, PostgresRow,
 };
-pub use postgres_filter::{RealtimePostgresFilter, RealtimePostgresFilterValue};
+pub use postgres_filter::{
+    RealtimePostgresFilter, RealtimePostgresFilterValue, RealtimePostgresIsValue,
+};
 /// The `serde` version of the `DeserializeOwned` bound of
 /// [`BroadcastMessage::decode`].
 ///

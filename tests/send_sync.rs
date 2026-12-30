@@ -10,8 +10,9 @@ use supabase_realtime::{
     PostgresChangeEvent, PostgresChangeKind, PostgresChanges, PostgresChangesOptions,
     PostgresColumn, PostgresRow, RealtimeChannel, RealtimeChannelConfiguration,
     RealtimeChannelStatus, RealtimeClient, RealtimeClientBuilder, RealtimeClientStatus,
-    RealtimeError, RealtimePostgresFilter, RealtimeServerLogLevel, StatusChanges,
-    TypedBroadcastMessage, TypedBroadcasts, WebSocketConnection, WebSocketEvent, WebSocketFrame,
+    RealtimeError, RealtimePostgresFilter, RealtimePostgresIsValue, RealtimeServerLogLevel,
+    StatusChanges, TypedBroadcastMessage, TypedBroadcasts, WebSocketConnection, WebSocketEvent,
+    WebSocketFrame,
 };
 // On wasm32 the tests run in Node and in Chrome under wasm-bindgen-test.
 #[cfg(target_arch = "wasm32")]
@@ -60,6 +61,7 @@ fn the_public_types_are_send_and_sync() {
     send_sync::<PostgresColumn>();
     send_sync::<PostgresRow>();
     send_sync::<RealtimePostgresFilter>();
+    send_sync::<RealtimePostgresIsValue>();
     // A type that is neither `Send` nor `Sync` as the event type.
     send_sync::<TypedBroadcastMessage<std::rc::Rc<()>>>();
     send_sync::<TypedBroadcasts<std::rc::Rc<()>>>();
