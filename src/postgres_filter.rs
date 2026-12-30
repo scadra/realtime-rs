@@ -190,6 +190,48 @@ impl RealtimePostgresFilterValue for String {
     }
 }
 
+/// Implements [`RealtimePostgresFilterValue`] for integer types, as
+/// supabase-swift's `Int`.
+macro_rules! decimal_filter_value {
+    ($($integer:ty),*) => {
+        $(
+            impl RealtimePostgresFilterValue for $integer {
+                /// The decimal representation.
+                fn realtime_filter_value(&self) -> String {
+                    self.to_string()
+                }
+            }
+        )*
+    };
+}
+
+decimal_filter_value!(
+    i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize
+);
+
+impl RealtimePostgresFilterValue for f64 {
+    /// The shortest decimal that reads back as the same number, as `Debug`
+    /// writes it: `1.5`, `100.0`, `1e16`.
+    fn realtime_filter_value(&self) -> String {
+        format!("{self:?}")
+    }
+}
+
+impl RealtimePostgresFilterValue for f32 {
+    /// The shortest decimal that reads back as the same number, as `Debug`
+    /// writes it: `1.5`, `100.0`, `1e16`.
+    fn realtime_filter_value(&self) -> String {
+        format!("{self:?}")
+    }
+}
+
+impl RealtimePostgresFilterValue for bool {
+    /// `"true"` or `"false"`.
+    fn realtime_filter_value(&self) -> String {
+        self.to_string()
+    }
+}
+
 impl<T> RealtimePostgresFilterValue for &T
 where
     T: RealtimePostgresFilterValue + ?Sized,
@@ -257,7 +299,7 @@ mod tests {
 
     #[test]
     fn renders_an_isdistinct_condition() {
-        let filter = rendered(RealtimePostgresFilter::is_distinct("value", "1"));
+        let filter = rendered(RealtimePostgresFilter::is_distinct("value", 1));
         assert_eq!(filter, "value=isdistinct.1", "{filter:?}");
     }
 
@@ -283,5 +325,69 @@ mod tests {
     fn renders_an_imatch_condition() {
         let filter = rendered(RealtimePostgresFilter::imatch("title", "^foo"));
         assert_eq!(filter, "title=imatch.^foo", "{filter:?}");
+    }
+
+    #[test]
+    fn writes_the_values_of_the_standard_types_as_supabase_swift() {
+        let values = [
+            42.realtime_filter_value(),
+            1.5.realtime_filter_value(),
+            true.realtime_filter_value(),
+            "a".realtime_filter_value(),
+        ];
+        assert_eq!(values, ["42", "1.5", "true", "a"], "{values:?}");
+    }
+
+    #[test]
+    fn writes_every_integer_type_in_decimal() {
+        let values = [
+            (-8_i8).realtime_filter_value(),
+            (-16_i16).realtime_filter_value(),
+            (-32_i32).realtime_filter_value(),
+            i64::MIN.realtime_filter_value(),
+            i128::MAX.realtime_filter_value(),
+            (-1_isize).realtime_filter_value(),
+            u8::MAX.realtime_filter_value(),
+            16_u16.realtime_filter_value(),
+            32_u32.realtime_filter_value(),
+            u64::MAX.realtime_filter_value(),
+            128_u128.realtime_filter_value(),
+            7_usize.realtime_filter_value(),
+        ];
+        assert_eq!(
+            values,
+            [
+                "-8",
+                "-16",
+                "-32",
+                "-9223372036854775808",
+                "170141183460469231731687303715884105727",
+                "-1",
+                "255",
+                "16",
+                "32",
+                "18446744073709551615",
+                "128",
+                "7",
+            ],
+            "{values:?}"
+        );
+    }
+
+    #[test]
+    fn writes_a_whole_float_with_its_fraction() {
+        let values = [
+            100.0_f64.realtime_filter_value(),
+            (-0.25_f64).realtime_filter_value(),
+            2.0_f32.realtime_filter_value(),
+            1.5_f32.realtime_filter_value(),
+        ];
+        assert_eq!(values, ["100.0", "-0.25", "2.0", "1.5"], "{values:?}");
+    }
+
+    #[test]
+    fn writes_false_as_false() {
+        let value = false.realtime_filter_value();
+        assert_eq!(value, "false", "{value:?}");
     }
 }
