@@ -158,6 +158,9 @@ impl Machine {
             return Vec::new();
         };
         record.timed_out_join_ref = None;
+        // A new join starts clean: the reason the old one got does not fail
+        // it.
+        record.shutdown_error = None;
         record.sent_access_token = self.tokens.token().cloned();
         record.joined_bindings = record.bindings.clone();
         let topic = record.wire_topic.clone();
@@ -415,6 +418,11 @@ impl Machine {
     /// Postgres changes error only tells those streams, with the server's
     /// reason: the channel stays as it is.
     ///
+    /// The server sends a `system` extension error right before it stops
+    /// the channel, as on the tenant's events-per-second limit
+    /// (`shutdown_response/2` in Realtime's `realtime_channel.ex`). The
+    /// channel keeps the reason for the `phx_close` that follows.
+    ///
     /// The message goes to the channel its `join_ref` names, or to the live
     /// channel of its topic when it has none.
     pub(super) fn receive_system(&mut self, message: &Message) -> Vec<Effect> {
@@ -438,23 +446,34 @@ impl Machine {
                 }
                 effects
             }
+            // A message without `join_ref` counts only while the channel
+            // has a join.
+            Some("error")
+                if extension == Some("system")
+                    && is_for_current_join
+                    && record.current_join_ref().is_some() =>
+            {
+                tracing::error!(
+                    "Server is shutting down channel '{}'",
+                    super::topic(&record.wire_topic)
+                );
+                let reason = system_reason(message);
+                if let Some(record) = self.channels.get_mut(&channel) {
+                    record.shutdown_error = Some(RealtimeError::channel_closed(&reason));
+                }
+                Vec::new()
+            }
             Some("error") if extension == Some("postgres_changes") => {
                 // The join stands, so broadcasts keep working.
                 tracing::error!(
                     "Channel '{}' reported an error",
                     super::topic(&record.wire_topic)
                 );
-                let reason = message
-                    .payload
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .map_or_else(
-                        || Value::Object(message.payload.clone()).to_string(),
-                        str::to_owned,
-                    );
                 vec![Effect::Deliver(
                     channel,
-                    Delivery::Event(RealtimeChannelEvent::PostgresChangesFailed(reason)),
+                    Delivery::Event(RealtimeChannelEvent::PostgresChangesFailed(system_reason(
+                        message,
+                    ))),
                 )]
             }
             _ => Vec::new(),
@@ -668,4 +687,17 @@ fn server_changes(message: &Message) -> Result<Option<Vec<ServerPostgresBinding>
         );
     }
     Ok(Some(bindings))
+}
+
+/// The reason a `system` message gives: its `message`, or else its whole
+/// payload as JSON text, as supabase-swift's `receiveSystem`.
+fn system_reason(message: &Message) -> String {
+    message
+        .payload
+        .get("message")
+        .and_then(Value::as_str)
+        .map_or_else(
+            || Value::Object(message.payload.clone()).to_string(),
+            str::to_owned,
+        )
 }

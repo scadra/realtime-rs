@@ -2167,3 +2167,53 @@ async fn streams_the_failure_of_the_postgres_changes_and_stays_subscribed() {
         )
     );
 }
+
+/// Sends the server's `system` error that shuts `room:lobby` down for
+/// `reason`, then its `phx_close`, for the join `join_ref`.
+async fn shut_down(socket: &mut ServerSocket, join_ref: &str, reason: &str) {
+    let system = json!([
+        join_ref,
+        null,
+        "realtime:room:lobby",
+        "system",
+        {"status": "error", "extension": "system", "message": reason, "channel": "room:lobby"}
+    ]);
+    socket
+        .send(Message::text(system.to_string()))
+        .await
+        .unwrap();
+    let close = json!([join_ref, null, "realtime:room:lobby", "phx_close", {}]);
+    socket.send(Message::text(close.to_string())).await.unwrap();
+}
+
+#[tokio::test]
+async fn fails_a_subscribed_channel_that_the_server_shuts_down_with_its_reason() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let (subscribed, mut socket) = tokio::join!(channel.subscribe(), accept_and_confirm(&server));
+    subscribed.unwrap();
+    let mut statuses = channel.status_changes();
+    statuses.next().await;
+    shut_down(&mut socket, "1", "TenantNotFound: Tenant not found").await;
+    let Some(RealtimeChannelStatus::Failed(error)) = timeout(WAIT, statuses.next()).await.unwrap()
+    else {
+        panic!("the channel did not fail");
+    };
+    assert_eq!(
+        (
+            error.kind(),
+            error.message(),
+            error.code(),
+            timeout(WAIT, statuses.next()).await.unwrap(),
+            channel.status()
+        ),
+        (
+            ErrorKind::ChannelClosed,
+            "TenantNotFound: Tenant not found",
+            Some("TenantNotFound"),
+            None,
+            RealtimeChannelStatus::Unsubscribed
+        )
+    );
+}

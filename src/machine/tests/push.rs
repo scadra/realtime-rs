@@ -289,7 +289,7 @@ pub(super) fn push_reply(ref_: &str, payload: Value) -> Event {
 }
 
 /// The timeout of the push `ref_` of the channel under test.
-fn push_timeout(ref_: &str) -> TimerId {
+pub(super) fn push_timeout(ref_: &str) -> TimerId {
     TimerId::PushTimeout {
         channel: CHANNEL,
         ref_: ref_.to_owned(),

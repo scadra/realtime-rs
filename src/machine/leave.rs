@@ -269,10 +269,10 @@ impl Machine {
         vec![Effect::Send(leave_message(wire_topic, join_ref, &ref_))]
     }
 
-    /// Applies `phx_close` for the current join of its channel: a join in
-    /// flight fails, and a subscribed channel is unsubscribed. Unless it
-    /// answers a leave, it also finishes the channel and drops it, as
-    /// supabase-swift does.
+    /// Applies `phx_close` for the current join of its channel, as
+    /// `end_join_closed_by_server` says, with the reason of the `system`
+    /// error that came before it, if any. Unless it answers a leave, it also
+    /// finishes the channel and drops it, as supabase-swift does.
     pub(super) fn receive_close(&mut self, message: &Message) -> Vec<Effect> {
         let Some(channel) = self.route(message, message.join_ref.as_deref()) else {
             return Vec::new();
@@ -282,7 +282,11 @@ impl Machine {
             self.channels.get(&channel).map(|record| &record.phase),
             Some(Phase::Leaving { .. })
         );
-        let mut effects = self.end_join_closed_by_server(channel);
+        let shutdown = self
+            .channels
+            .get(&channel)
+            .and_then(|record| record.shutdown_error.clone());
+        let mut effects = self.end_join_closed_by_server(channel, shutdown);
         // The answer to `phx_leave`: the channel stays, so it can subscribe
         // again.
         if !is_leaving {
@@ -323,7 +327,7 @@ impl Machine {
             // No join is on the server yet.
             Phase::WaitingForSocket { .. } | Phase::RefreshingToken { .. } => return Vec::new(),
             Phase::Unsubscribed | Phase::Leaving { .. } | Phase::Failed(_) => {
-                return self.end_join_closed_by_server(channel);
+                return self.end_join_closed_by_server(channel, None);
             }
         };
         let timer = record.phase.timer(channel);
@@ -333,12 +337,20 @@ impl Machine {
         effects
     }
 
-    /// Ends the join that the server closed. A leave is over, a join in
-    /// flight fails with
-    /// [`ErrorKind::ChannelClosedByServer`](crate::ErrorKind::ChannelClosedByServer),
-    /// and a subscribed channel is unsubscribed. The pushes waiting for a reply
-    /// fail with `ChannelClosedByServer` too.
-    fn end_join_closed_by_server(&mut self, channel: ChannelId) -> Vec<Effect> {
+    /// Ends the join that the server closed: a leave is over, and any other
+    /// join ends. A join in flight fails with
+    /// [`ErrorKind::ChannelClosedByServer`](crate::ErrorKind::ChannelClosedByServer).
+    ///
+    /// `shutdown` is the error of the server's `system` error on the
+    /// current join: the server shut the channel down, so a subscribed
+    /// channel fails with the server's reason, and so do its pushes.
+    /// Without one, a subscribed channel is unsubscribed, and its pushes
+    /// waiting for a reply fail with `ChannelClosedByServer`.
+    fn end_join_closed_by_server(
+        &mut self,
+        channel: ChannelId,
+        shutdown: Option<RealtimeError>,
+    ) -> Vec<Effect> {
         let Some(record) = self.channels.get(&channel) else {
             return Vec::new();
         };
@@ -358,12 +370,20 @@ impl Machine {
                     Phase::Failed(error.clone()),
                 )
             }
-            Phase::Subscribed { .. } | Phase::Failed(_) => self.end_join(
-                channel,
-                Outcome::Cancelled,
-                &RealtimeError::channel_closed_by_server(),
-                Phase::Unsubscribed,
-            ),
+            Phase::Subscribed { .. } | Phase::Failed(_) => match shutdown {
+                Some(error) => self.end_join(
+                    channel,
+                    Outcome::Failure(error.clone()),
+                    &error,
+                    Phase::Failed(error.clone()),
+                ),
+                None => self.end_join(
+                    channel,
+                    Outcome::Cancelled,
+                    &RealtimeError::channel_closed_by_server(),
+                    Phase::Unsubscribed,
+                ),
+            },
             Phase::Unsubscribed => Vec::new(),
         }
     }

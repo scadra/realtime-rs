@@ -79,7 +79,9 @@ pub enum RealtimeChannelStatus {
     /// The channel sent `phx_leave` and waits for the server to close it.
     Unsubscribing,
     /// [`RealtimeChannel::subscribe`](crate::RealtimeChannel::subscribe)
-    /// stopped because a retry cannot help. A new call starts over.
+    /// stopped because a retry cannot help. A new call starts over. A
+    /// channel that the server shut down ends here too, with
+    /// [`ErrorKind::ChannelClosed`](crate::ErrorKind::ChannelClosed).
     Failed(RealtimeError),
 }
 

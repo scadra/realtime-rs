@@ -23,6 +23,7 @@ mod postgres;
 mod push;
 mod reconnect;
 mod remove;
+mod shutdown;
 mod subscribe;
 mod token;
 mod token_callback;

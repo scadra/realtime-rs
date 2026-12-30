@@ -448,6 +448,9 @@ struct ChannelRecord {
     /// Whether the channel already rejoined with a fresh token after the
     /// server refused an expired one, in this run of refusals.
     has_refreshed_expired_token: bool,
+    /// The error of the server's `system` error on the current join: the
+    /// `phx_close` that follows fails the channel with it.
+    shutdown_error: Option<RealtimeError>,
 }
 
 impl ChannelRecord {
@@ -468,6 +471,7 @@ impl ChannelRecord {
             is_removing: false,
             sent_access_token: None,
             has_refreshed_expired_token: false,
+            shutdown_error: None,
         }
     }
 

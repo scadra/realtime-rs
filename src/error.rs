@@ -52,6 +52,16 @@ pub enum ErrorKind {
     ChannelClosedByServer,
     /// The server reported an error on the channel (`phx_error`).
     ChannelError,
+    /// The server shut the channel down: it sent a `system` error, then
+    /// closed the channel (`phx_close`), as on the project's
+    /// messages-per-second limit. The channel's last status is
+    /// [`RealtimeChannelStatus::Failed`](crate::RealtimeChannelStatus::Failed)
+    /// with this kind, and its pushes waiting for a reply fail with it.
+    /// [`RealtimeError::message`] is the server's reason, such as
+    /// `"Too many messages per second"`. The channel is spent: get a new one
+    /// from [`RealtimeClient::channel`](crate::RealtimeClient::channel) to
+    /// subscribe again.
+    ChannelClosed,
     /// [`RealtimeClient::remove_channel`](crate::RealtimeClient::remove_channel)
     /// removed the channel, or the server closed it: get a new one from
     /// [`RealtimeClient::channel`](crate::RealtimeClient::channel).
@@ -451,6 +461,17 @@ impl RealtimeError {
         )
     }
 
+    /// The error of a channel that the server shut down for `reason`: it
+    /// sent a `system` error, then `phx_close`, as supabase-swift's
+    /// `channelClosed(reason:)`. A reason that starts with a code sets
+    /// [`RealtimeError::code`].
+    pub(crate) fn channel_closed(reason: &str) -> Self {
+        RealtimeError {
+            code: parse_code(reason).map(str::to_owned),
+            ..RealtimeError::new(ErrorKind::ChannelClosed, reason)
+        }
+    }
+
     /// The error of a join on which the server reported an error
     /// (`phx_error`).
     pub(crate) fn channel_error() -> Self {
@@ -593,6 +614,33 @@ mod tests {
                 ErrorKind::RateLimited,
                 ErrorKind::Server,
             ]
+        );
+    }
+
+    #[test]
+    fn keeps_the_reason_and_its_code_in_the_error_of_a_server_shutdown() {
+        let error = RealtimeError::channel_closed("TenantNotFound: Tenant not found");
+        assert_eq!(
+            (
+                error.kind(),
+                error.message(),
+                error.code(),
+                error.is_retryable()
+            ),
+            (
+                ErrorKind::ChannelClosed,
+                "TenantNotFound: Tenant not found",
+                Some("TenantNotFound"),
+                true
+            )
+        );
+    }
+
+    #[test]
+    fn reads_no_code_in_a_bare_shutdown_reason() {
+        assert_eq!(
+            RealtimeError::channel_closed("Too many messages per second").code(),
+            None
         );
     }
 

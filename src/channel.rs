@@ -247,7 +247,9 @@ impl RealtimeChannel {
     /// [`ErrorKind::ChannelError`](crate::ErrorKind::ChannelError) when the
     /// server reports an error on it, with
     /// [`ErrorKind::ChannelClosedByServer`](crate::ErrorKind::ChannelClosedByServer)
-    /// when the server closes it, and with
+    /// when the server closes it, with
+    /// [`ErrorKind::ChannelClosed`](crate::ErrorKind::ChannelClosed) when
+    /// the server shuts it down, and with
     /// [`ErrorKind::NotConnected`](crate::ErrorKind::NotConnected) when the
     /// socket goes away or the client disconnects. Dropping the call stops
     /// the wait, not the frame.
