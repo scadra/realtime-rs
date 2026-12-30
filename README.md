@@ -14,7 +14,8 @@ changes over a WebSocket, on native targets and on `wasm32-unknown-unknown`.
 > to store a broadcast, over the socket or HTTP, which a channel that joins
 > later asks the server to replay. A channel also receives the inserts, updates
 > and deletes of Postgres rows, of a table or only of the rows a filter matches,
-> and decodes a row as a type; presence comes next.
+> typed or a string, with several conditions joined by `and`, and decodes a row
+> as a type; presence comes next.
 > Do not use it in production.
 
 ## Example

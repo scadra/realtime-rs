@@ -50,12 +50,20 @@ impl PostgresChangeEvent {
 /// # Example
 ///
 /// ```
-/// use supabase_realtime::{PostgresChangeEvent, PostgresChangesOptions};
+/// use supabase_realtime::{
+///     PostgresChangeEvent, PostgresChangesOptions, RealtimePostgresFilter,
+/// };
+///
+/// let filter = RealtimePostgresFilter::and([
+///     RealtimePostgresFilter::eq("list", 1),
+///     RealtimePostgresFilter::neq("title", "a, b"),
+/// ]);
+/// assert_eq!(String::from(filter.clone()), r#"list=eq.1,title=neq."a, b""#);
 ///
 /// let options = PostgresChangesOptions::new()
 ///     .event(PostgresChangeEvent::Insert)
 ///     .table("todos")
-///     .filter("id=eq.1");
+///     .filter(filter);
 /// # let _ = options;
 /// ```
 ///
@@ -113,11 +121,15 @@ impl PostgresChangesOptions {
         self
     }
 
-    /// Sets the filter, in the server's grammar `column=operator.value`,
-    /// such as `"id=eq.1"` or `"title=like.%foo%"`, with the PostgREST
-    /// operators that Realtime supports, and `not.` before an operator to
-    /// negate it. The server sends only the changes of the rows the filter
-    /// matches. By default the stream receives the changes of every row.
+    /// Sets the filter: a [`RealtimePostgresFilter`], which quotes the values
+    /// that need it, or a string in the server's grammar
+    /// `column=operator.value`, such as `"id=eq.1"` or `"title=like.%foo%"`,
+    /// with the PostgREST operators that Realtime supports, `not.` before an
+    /// operator to negate it, and a comma between conditions that must all
+    /// hold. The server sends only the changes of the rows the filter matches.
+    /// By default the stream receives the changes of every row.
+    ///
+    /// [`RealtimePostgresFilter`]: crate::RealtimePostgresFilter
     pub fn filter(mut self, filter: impl Into<String>) -> Self {
         self.filter = Some(filter.into());
         self
