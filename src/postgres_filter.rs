@@ -101,6 +101,47 @@ impl RealtimePostgresFilter {
         RealtimePostgresFilter::condition(column, "isdistinct", &value)
     }
 
+    /// Matches the rows whose `column` matches the case-sensitive pattern
+    /// `value`: `column=like.value`.
+    pub fn like<C, V>(column: C, value: V) -> RealtimePostgresFilter
+    where
+        C: Into<String>,
+        V: RealtimePostgresFilterValue,
+    {
+        RealtimePostgresFilter::condition(column, "like", &value)
+    }
+
+    /// Matches the rows whose `column` matches the case-insensitive pattern
+    /// `value`: `column=ilike.value`.
+    pub fn ilike<C, V>(column: C, value: V) -> RealtimePostgresFilter
+    where
+        C: Into<String>,
+        V: RealtimePostgresFilterValue,
+    {
+        RealtimePostgresFilter::condition(column, "ilike", &value)
+    }
+
+    /// Matches the rows whose `column` matches the POSIX regular expression
+    /// `value`: `column=match.value`. The name ends in `_` because `match` is
+    /// a keyword, as `in_` does in postgrest-rs.
+    pub fn match_<C, V>(column: C, value: V) -> RealtimePostgresFilter
+    where
+        C: Into<String>,
+        V: RealtimePostgresFilterValue,
+    {
+        RealtimePostgresFilter::condition(column, "match", &value)
+    }
+
+    /// Matches the rows whose `column` matches the case-insensitive POSIX
+    /// regular expression `value`: `column=imatch.value`.
+    pub fn imatch<C, V>(column: C, value: V) -> RealtimePostgresFilter
+    where
+        C: Into<String>,
+        V: RealtimePostgresFilterValue,
+    {
+        RealtimePostgresFilter::condition(column, "imatch", &value)
+    }
+
     /// The condition `column=operator.value`.
     fn condition<C, V>(column: C, operator: &str, value: &V) -> RealtimePostgresFilter
     where
@@ -218,5 +259,29 @@ mod tests {
     fn renders_an_isdistinct_condition() {
         let filter = rendered(RealtimePostgresFilter::is_distinct("value", "1"));
         assert_eq!(filter, "value=isdistinct.1", "{filter:?}");
+    }
+
+    #[test]
+    fn renders_a_like_condition() {
+        let filter = rendered(RealtimePostgresFilter::like("title", "%foo%"));
+        assert_eq!(filter, "title=like.%foo%", "{filter:?}");
+    }
+
+    #[test]
+    fn renders_an_ilike_condition() {
+        let filter = rendered(RealtimePostgresFilter::ilike("title", "%foo%"));
+        assert_eq!(filter, "title=ilike.%foo%", "{filter:?}");
+    }
+
+    #[test]
+    fn renders_a_match_condition() {
+        let filter = rendered(RealtimePostgresFilter::match_("title", "^foo"));
+        assert_eq!(filter, "title=match.^foo", "{filter:?}");
+    }
+
+    #[test]
+    fn renders_an_imatch_condition() {
+        let filter = rendered(RealtimePostgresFilter::imatch("title", "^foo"));
+        assert_eq!(filter, "title=imatch.^foo", "{filter:?}");
     }
 }
