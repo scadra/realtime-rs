@@ -1,7 +1,9 @@
 //! The typed filter of a `postgres_changes` stream, as supabase-swift's
 //! `RealtimePostgresFilter.swift` and `RealtimePostgresFilterValue.swift`.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, time::SystemTime};
+
+use crate::timestamp;
 
 /// A filter of the rows whose changes a
 /// [`PostgresChanges`](crate::PostgresChanges) stream receives, as
@@ -401,6 +403,15 @@ impl RealtimePostgresFilterValue for f32 {
     /// writes it: `1.5`, `100.0`, `1e16`.
     fn realtime_filter_value(&self) -> String {
         format!("{self:?}")
+    }
+}
+
+impl RealtimePostgresFilterValue for SystemTime {
+    /// The time in UTC with milliseconds, such as
+    /// `2024-01-15T12:00:00.000Z`, as supabase-swift's `Date`, for a
+    /// `timestamptz` column. The digits below a millisecond are dropped.
+    fn realtime_filter_value(&self) -> String {
+        timestamp::format(*self)
     }
 }
 
@@ -809,5 +820,17 @@ mod tests {
             RealtimePostgresFilter::eq("b", 2),
         ])));
         assert_eq!(filter, "a=eq.1,b=eq.2", "{filter:?}");
+    }
+
+    #[test]
+    fn compares_a_column_with_a_time_in_utc_with_milliseconds() {
+        let filter = rendered(RealtimePostgresFilter::gt(
+            "created_at",
+            std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_737_465_985),
+        ));
+        assert_eq!(
+            filter, "created_at=gt.2025-01-21T13:26:25.000Z",
+            "{filter:?}"
+        );
     }
 }
