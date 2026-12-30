@@ -32,7 +32,7 @@ use supabase_realtime::{
     BroadcastOptions, BroadcastPayload, BroadcastReplay, ErrorKind, HeartbeatEvent, PostgresChange,
     PostgresChangeEvent, PostgresChangeKind, PostgresChanges, PostgresChangesOptions,
     RealtimeChannelConfiguration, RealtimeChannelStatus, RealtimeClient, RealtimeClientStatus,
-    RealtimeServerLogLevel, StatusChanges,
+    RealtimePostgresFilter, RealtimeServerLogLevel, StatusChanges,
 };
 use wasm_bindgen_test::wasm_bindgen_test as test;
 
@@ -605,6 +605,29 @@ async fn next_change_of(changes: &mut PostgresChanges, id: &str) -> PostgresChan
     }
 }
 
+/// Inserts `row`, or updates the row of its id, as anon.
+async fn upsert_row(row: serde_json::Value) {
+    write_rows(
+        reqwest::Method::POST,
+        "",
+        Some(row),
+        Some("resolution=merge-duplicates"),
+    )
+    .await;
+}
+
+/// The value of the row of `change`, from its record.
+fn row_value(change: &PostgresChange) -> Option<&str> {
+    change.record()?.get("value")?.as_str()
+}
+
+/// The ids of Swift's `postgresChangesInFilterMatchesArrayLiteralUnsafeKeys`
+/// that an array literal cannot hold bare, as one row each. They are the
+/// same in every run, so a run tells its rows by their value.
+const UNSAFE_IDS: [&str; 9] = [
+    "", "NULL", "null", "a{b", "a}b", "a(b", "a)b", "a,b", "a\"b",
+];
+
 /// Every event on `public.rust_postgres_changes`.
 fn every_row_change() -> PostgresChangesOptions {
     PostgresChangesOptions::new().table("rust_postgres_changes")
@@ -642,14 +665,15 @@ async fn streams_the_insert_update_and_delete_of_a_row_in_order() {
             .map(|column| (column.name().to_owned(), column.type_name().to_owned()))
             .collect::<Vec<_>>()
     };
-    let both_columns = vec![
+    let table_columns = vec![
         ("id".to_owned(), "text".to_owned()),
         ("value".to_owned(), "text".to_owned()),
+        ("at".to_owned(), "timestamptz".to_owned()),
     ];
     assert!(
         received
             .iter()
-            .all(|change| near_now(change) && columns(change) == both_columns),
+            .all(|change| near_now(change) && columns(change) == table_columns),
         "{received:?}"
     );
     let value = |change: &PostgresChange| {
@@ -713,6 +737,106 @@ async fn streams_only_the_rows_its_filter_matches() {
     assert_eq!(
         (change.kind(), row_id(&change)),
         (&PostgresChangeKind::Insert, Some(wanted.as_str())),
+        "{change:?}"
+    );
+    within_wait(client.disconnect()).await;
+}
+
+#[test]
+#[ignore = "needs supabase start"]
+async fn streams_only_the_rows_an_and_of_typed_conditions_matches() {
+    let client = client(ANON_KEY);
+    let channel = client.channel("postgres-typed-and");
+    let wanted = fresh_row_id("and-wanted");
+    let mut filtered =
+        channel.postgres_changes(every_row_change().filter(RealtimePostgresFilter::and([
+            RealtimePostgresFilter::eq("id", wanted.as_str()),
+            RealtimePostgresFilter::not(RealtimePostgresFilter::eq("value", "skip, me")),
+        ])));
+    let mut every = channel.postgres_changes(every_row_change());
+    within_wait(channel.subscribe()).await.unwrap();
+    wait_for_changes(&mut every, &fresh_row_id("probe")).await;
+    insert_row(&fresh_row_id("and-other"), "kept").await;
+    // Each write waits for its change: the server reads an insert again by
+    // its primary key, so the update must not overtake it.
+    insert_row(&wanted, "skip, me").await;
+    next_change_of(&mut every, &wanted).await;
+    update_row(&wanted, "kept").await;
+    let change = within_wait(filtered.next()).await.unwrap();
+    assert_eq!(
+        (change.kind(), row_id(&change), row_value(&change)),
+        (
+            &PostgresChangeKind::Update,
+            Some(wanted.as_str()),
+            Some("kept")
+        ),
+        "{change:?}"
+    );
+    within_wait(client.disconnect()).await;
+}
+
+#[test]
+#[ignore = "needs supabase start"]
+async fn streams_the_rows_of_every_unsafe_element_of_a_typed_in_list() {
+    let client = client(ANON_KEY);
+    let channel = client.channel("postgres-typed-in");
+    let plain = fresh_row_id("in-plain");
+    let decoy = fresh_row_id("in-decoy");
+    let run = fresh_row_id("in-run");
+    let ids = UNSAFE_IDS
+        .iter()
+        .map(|id| (*id).to_owned())
+        .chain([plain])
+        .collect::<Vec<_>>();
+    let mut filtered = channel
+        .postgres_changes(every_row_change().filter(RealtimePostgresFilter::in_("id", ids.iter())));
+    let mut every = channel.postgres_changes(every_row_change());
+    within_wait(channel.subscribe()).await.unwrap();
+    wait_for_changes(&mut every, &fresh_row_id("probe")).await;
+    upsert_row(json!({"id": decoy, "value": run})).await;
+    for id in &ids {
+        upsert_row(json!({"id": id, "value": run})).await;
+    }
+    let mut missing = ids.clone();
+    let mut decoy_seen = false;
+    while !missing.is_empty() {
+        let Either::Left((Some(change), _)) =
+            select(pin!(filtered.next()), TimeoutFuture::new(WAIT_MILLIS)).await
+        else {
+            break;
+        };
+        decoy_seen |= row_id(&change) == Some(decoy.as_str());
+        if row_value(&change) == Some(run.as_str()) {
+            missing.retain(|id| Some(id.as_str()) != row_id(&change));
+        }
+    }
+    assert_eq!((missing, decoy_seen), (Vec::<String>::new(), false));
+    within_wait(client.disconnect()).await;
+}
+
+#[test]
+#[ignore = "needs supabase start"]
+async fn streams_only_the_rows_a_typed_filter_on_a_time_matches() {
+    let client = client(ANON_KEY);
+    let channel = client.channel("postgres-typed-time");
+    let later = fresh_row_id("time-later");
+    let mut filtered = channel.postgres_changes(
+        every_row_change()
+            .event(PostgresChangeEvent::Insert)
+            .filter(RealtimePostgresFilter::gt(
+                "at",
+                UNIX_EPOCH + Duration::from_secs(1_737_465_985),
+            )),
+    );
+    let mut every = channel.postgres_changes(every_row_change());
+    within_wait(channel.subscribe()).await.unwrap();
+    wait_for_changes(&mut every, &fresh_row_id("probe")).await;
+    upsert_row(json!({"id": fresh_row_id("time-earlier"), "value": "earlier", "at": "2025-01-21T13:26:24.999Z"})).await;
+    upsert_row(json!({"id": later, "value": "later", "at": "2025-01-21T13:26:25.001Z"})).await;
+    let change = within_wait(filtered.next()).await.unwrap();
+    assert_eq!(
+        (change.kind(), row_id(&change)),
+        (&PostgresChangeKind::Insert, Some(later.as_str())),
         "{change:?}"
     );
     within_wait(client.disconnect()).await;
