@@ -21,10 +21,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use common::WAIT;
 use serde_json::json;
 use supabase_realtime::{
-    BroadcastOptions, BroadcastPayload, BroadcastReplay, ErrorKind, HeartbeatEvent, PostgresChange,
-    PostgresChangeEvent, PostgresChangeKind, PostgresChanges, PostgresChangesOptions,
-    RealtimeChannel, RealtimeChannelConfiguration, RealtimeChannelStatus, RealtimeClient,
-    RealtimeClientStatus, RealtimePostgresFilter, RealtimeServerLogLevel, StatusChanges,
+    BroadcastOptions, BroadcastPayload, BroadcastReplay, ChannelEvents, ErrorKind, HeartbeatEvent,
+    PostgresChange, PostgresChangeEvent, PostgresChangeKind, PostgresChanges,
+    PostgresChangesOptions, RealtimeChannel, RealtimeChannelConfiguration, RealtimeChannelEvent,
+    RealtimeChannelStatus, RealtimeClient, RealtimeClientStatus, RealtimePostgresFilter,
+    RealtimeServerLogLevel, StatusChanges,
 };
 use tokio::time::timeout;
 
@@ -660,42 +661,26 @@ fn row_id(change: &PostgresChange) -> Option<&str> {
         .find_map(|row| row.get("id")?.as_str())
 }
 
-/// How long the server may take to start sending the changes of a new
-/// join. supabase-swift waits up to 10 seconds for the server's
-/// report that the changes are ready; this wait also holds the round trips
-/// of the probe rows over PostgREST, and the start of the change data
-/// capture of a fresh tenant on CI, so it is twice as long.
-const READY_WAIT: Duration = Duration::from_secs(20);
+/// How long the server may take to report that the Postgres changes of a
+/// new join are ready, as supabase-swift's integration tests wait.
+const READY_WAIT: Duration = Duration::from_secs(10);
 
-/// Waits until the server sends the changes of `changes`: upserts the row
-/// `probe` every 500 milliseconds until a change of it comes, for at most
-/// [`READY_WAIT`]. The server sends no change before it set up the join's
-/// bindings.
-async fn wait_for_changes(changes: &mut PostgresChanges, probe: &str) {
-    let ready = async {
-        for attempt in 0.. {
-            write_rows(
-                reqwest::Method::POST,
-                "",
-                Some(json!({"id": probe, "value": attempt.to_string()})),
-                Some("resolution=merge-duplicates"),
-            )
-            .await;
-            let deadline = tokio::time::sleep(Duration::from_millis(500));
-            tokio::pin!(deadline);
-            loop {
-                tokio::select! {
-                    change = changes.next() => {
-                        if row_id(&change.unwrap()) == Some(probe) {
-                            return;
-                        }
-                    }
-                    () = &mut deadline => break,
-                }
+/// Waits for the server's report on `events` that the Postgres changes of
+/// the channel are ready, for at most [`READY_WAIT`]. Panics with the events
+/// that came instead.
+async fn wait_until_ready(events: &mut ChannelEvents) {
+    let mut seen = Vec::new();
+    let ready = timeout(READY_WAIT, async {
+        while let Some(event) = events.next().await {
+            if event == RealtimeChannelEvent::PostgresChangesReady {
+                return true;
             }
+            seen.push(event);
         }
-    };
-    timeout(READY_WAIT, ready).await.unwrap();
+        false
+    })
+    .await;
+    assert_eq!(ready, Ok(true), "{seen:?}");
 }
 
 /// The next change of `changes` of the row `id`, after the changes of
@@ -743,8 +728,9 @@ async fn streams_the_insert_update_and_delete_of_a_row_in_order() {
     let client = client(ANON_KEY);
     let channel = client.channel("postgres-all");
     let mut changes = channel.postgres_changes(every_row_change());
+    let mut events = channel.events();
     timeout(WAIT, channel.subscribe()).await.unwrap().unwrap();
-    wait_for_changes(&mut changes, &fresh_row_id("probe")).await;
+    wait_until_ready(&mut events).await;
     let id = fresh_row_id("all");
     // Under row level security the server checks an insert or an update
     // against the row as it is when it reads the change, so a row deleted
@@ -830,11 +816,9 @@ async fn streams_only_the_rows_its_filter_matches() {
             .event(PostgresChangeEvent::Insert)
             .filter(format!("id=eq.{wanted}")),
     );
-    // The filtered stream sees no probe row, so a second one tells when the
-    // server sends the changes.
-    let mut every = channel.postgres_changes(every_row_change());
+    let mut events = channel.events();
     timeout(WAIT, channel.subscribe()).await.unwrap().unwrap();
-    wait_for_changes(&mut every, &fresh_row_id("probe")).await;
+    wait_until_ready(&mut events).await;
     insert_row(&other, "not filtered").await;
     insert_row(&wanted, "filtered").await;
     let change = timeout(WAIT, filtered.next()).await.unwrap().unwrap();
@@ -858,8 +842,9 @@ async fn streams_only_the_rows_an_and_of_typed_conditions_matches() {
             RealtimePostgresFilter::not(RealtimePostgresFilter::eq("value", "skip, me")),
         ])));
     let mut every = channel.postgres_changes(every_row_change());
+    let mut events = channel.events();
     timeout(WAIT, channel.subscribe()).await.unwrap().unwrap();
-    wait_for_changes(&mut every, &fresh_row_id("probe")).await;
+    wait_until_ready(&mut events).await;
     insert_row(&fresh_row_id("and-other"), "kept").await;
     // Each write waits for its change: the server reads an insert again by
     // its primary key, so the update must not overtake it.
@@ -894,9 +879,9 @@ async fn streams_the_rows_of_every_unsafe_element_of_a_typed_in_list() {
         .collect::<Vec<_>>();
     let mut filtered = channel
         .postgres_changes(every_row_change().filter(RealtimePostgresFilter::in_("id", ids.iter())));
-    let mut every = channel.postgres_changes(every_row_change());
+    let mut events = channel.events();
     timeout(WAIT, channel.subscribe()).await.unwrap().unwrap();
-    wait_for_changes(&mut every, &fresh_row_id("probe")).await;
+    wait_until_ready(&mut events).await;
     upsert_row(json!({"id": decoy, "value": run})).await;
     for id in &ids {
         upsert_row(json!({"id": id, "value": run})).await;
@@ -930,9 +915,9 @@ async fn streams_only_the_rows_a_typed_filter_on_a_time_matches() {
                 UNIX_EPOCH + Duration::from_secs(1_737_465_985),
             )),
     );
-    let mut every = channel.postgres_changes(every_row_change());
+    let mut events = channel.events();
     timeout(WAIT, channel.subscribe()).await.unwrap().unwrap();
-    wait_for_changes(&mut every, &fresh_row_id("probe")).await;
+    wait_until_ready(&mut events).await;
     upsert_row(json!({"id": fresh_row_id("time-earlier"), "value": "earlier", "at": "2025-01-21T13:26:24.999Z"})).await;
     upsert_row(json!({"id": later, "value": "later", "at": "2025-01-21T13:26:25.001Z"})).await;
     let change = timeout(WAIT, filtered.next()).await.unwrap().unwrap();
