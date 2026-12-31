@@ -882,3 +882,112 @@ fn ignores_a_system_error_of_another_extension_on_a_subscribed_channel() {
         []
     );
 }
+
+/// The `subscribe` of `waiter` on the channel under test with
+/// `configuration` and `bindings`.
+fn subscribe_configured(
+    waiter: WaiterId,
+    configuration: RealtimeChannelConfiguration,
+    bindings: Vec<PostgresChangesOptions>,
+) -> Event {
+    Event::Subscribe {
+        channel: CHANNEL,
+        topic: TOPIC.to_owned(),
+        configuration,
+        bindings,
+        waiter,
+    }
+}
+
+/// The `phx_join` with `ref_` of the channel under test, with the
+/// `postgres_changes` list `entries` and the `postgres_changes_options`
+/// `options`.
+fn join_waiting(ref_: &str, entries: Value, options: Value) -> Effect {
+    let Effect::Send(mut message) = join_with_bindings(ref_, entries) else {
+        unreachable!("a join is a send");
+    };
+    message.payload["config"]["postgres_changes_options"] = options;
+    Effect::Send(message)
+}
+
+/// The configuration of a channel that waits for its Postgres changes.
+fn waiting() -> RealtimeChannelConfiguration {
+    RealtimeChannelConfiguration::new().waits_for_postgres_changes(true)
+}
+
+#[test]
+fn sends_the_wait_and_grows_the_join_timeout_by_it_with_a_binding() {
+    let mut harness = Harness::connected(SocketId(1));
+    assert_eq!(
+        harness.handle(subscribe_configured(
+            WaiterId(2),
+            waiting(),
+            vec![todo_inserts()]
+        )),
+        [
+            channel_status(RealtimeChannelStatus::Subscribing { attempt: 1 }),
+            join_waiting(
+                "1",
+                json!([{"event": "INSERT", "schema": "public", "table": "todos"}]),
+                json!({"wait": true, "timeout": 15000})
+            ),
+            Effect::Schedule(join_timeout("1"), JOIN_TIMEOUT + Duration::from_secs(15)),
+        ]
+    );
+}
+
+#[test]
+fn sends_the_wait_without_growing_the_join_timeout_without_a_binding() {
+    let mut harness = Harness::connected(SocketId(1));
+    assert_eq!(
+        harness.handle(subscribe_configured(WaiterId(2), waiting(), Vec::new())),
+        [
+            channel_status(RealtimeChannelStatus::Subscribing { attempt: 1 }),
+            join_waiting("1", json!([]), json!({"wait": true, "timeout": 15000})),
+            schedule_join_timeout("1"),
+        ]
+    );
+}
+
+#[test]
+fn grows_the_timeout_of_a_rejoin_by_the_wait() {
+    let mut harness = Harness::connected(SocketId(1));
+    harness.handle(subscribe_configured(
+        WaiterId(2),
+        waiting(),
+        vec![todo_inserts()],
+    ));
+    harness.handle(Event::TimerFired(join_timeout("1")));
+    assert_eq!(
+        harness.handle(Event::TimerFired(REJOIN)),
+        [
+            channel_status(RealtimeChannelStatus::Subscribing { attempt: 2 }),
+            join_waiting(
+                "2",
+                json!([{"event": "INSERT", "schema": "public", "table": "todos"}]),
+                json!({"wait": true, "timeout": 15000})
+            ),
+            Effect::Schedule(join_timeout("2"), JOIN_TIMEOUT + Duration::from_secs(15)),
+        ]
+    );
+}
+
+#[test]
+fn grows_the_timeout_of_the_rejoin_for_a_new_binding_by_the_wait() {
+    let mut harness = Harness::connected(SocketId(1));
+    harness.handle(subscribe_configured(WaiterId(2), waiting(), Vec::new()));
+    harness.handle(reply("1", "ok", json!({})));
+    assert_eq!(
+        harness.handle(bindings_changed(vec![todo_inserts()])),
+        [
+            leave("1", "2"),
+            channel_status(RealtimeChannelStatus::Subscribing { attempt: 1 }),
+            join_waiting(
+                "3",
+                json!([{"event": "INSERT", "schema": "public", "table": "todos"}]),
+                json!({"wait": true, "timeout": 15000})
+            ),
+            Effect::Schedule(join_timeout("3"), JOIN_TIMEOUT + Duration::from_secs(15)),
+        ]
+    );
+}

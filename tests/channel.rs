@@ -2241,3 +2241,26 @@ async fn fails_the_subscribe_with_the_reason_the_server_shuts_the_join_down_for(
         (ErrorKind::ChannelClosed, "Node request timeout")
     );
 }
+
+#[tokio::test]
+async fn sends_the_postgres_changes_wait_in_the_join_of_a_channel_that_waits() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel_with(
+        "room:lobby",
+        RealtimeChannelConfiguration::new().waits_for_postgres_changes(true),
+    );
+    let _todos = channel.postgres_changes(todo_inserts());
+    let join = join_of(&server, &channel).await;
+    assert_eq!(
+        (
+            &join[4]["config"]["postgres_changes_options"],
+            channel.status()
+        ),
+        (
+            &json!({"wait": true, "timeout": 15000}),
+            RealtimeChannelStatus::Subscribed
+        ),
+        "{join}"
+    );
+}

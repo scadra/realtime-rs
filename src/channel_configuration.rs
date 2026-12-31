@@ -1,7 +1,13 @@
 //! The options of a channel, as supabase-swift's
 //! `RealtimeChannelConfiguration`.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use crate::PostgresChangesOptions;
+
+/// How long the server waits for the Postgres changes to be set up before
+/// it refuses the join, as supabase-swift's default `subscriptionTimeout`.
+const POSTGRES_CHANGES_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// The options of a channel, set when
 /// [`RealtimeClient::channel_with`](crate::RealtimeClient::channel_with)
@@ -38,6 +44,7 @@ pub struct RealtimeChannelConfiguration {
     pub(crate) private: bool,
     /// The replay window. `None` replays nothing.
     pub(crate) replay: Option<BroadcastReplay>,
+    pub(crate) waits_for_postgres_changes: bool,
 }
 
 impl RealtimeChannelConfiguration {
@@ -89,6 +96,52 @@ impl RealtimeChannelConfiguration {
     pub fn replay(mut self, replay: BroadcastReplay) -> Self {
         self.replay = Some(replay);
         self
+    }
+
+    /// Sets whether [`RealtimeChannel::subscribe`](crate::RealtimeChannel::subscribe)
+    /// returns only once the channel's Postgres changes are set up, as
+    /// supabase-swift's `waitsForSubscription`. Defaults to `false`.
+    ///
+    /// When `false`, `subscribe` returns when the server accepts the join.
+    /// The server sets up the Postgres changes after that, so a change made
+    /// right after `subscribe` returns can be missed.
+    /// [`RealtimeChannel::events`](crate::RealtimeChannel::events) then
+    /// reports
+    /// [`RealtimeChannelEvent::PostgresChangesReady`](crate::RealtimeChannelEvent::PostgresChangesReady)
+    /// once the changes are live, or
+    /// [`RealtimeChannelEvent::PostgresChangesFailed`](crate::RealtimeChannelEvent::PostgresChangesFailed)
+    /// when the server could not set them up.
+    ///
+    /// When `true`, the server holds the join reply until the changes are
+    /// set up, for 15 seconds at most, and the join timeout grows by that
+    /// wait. A server that cannot set them up in time refuses the join, and
+    /// `subscribe` fails. A channel with no Postgres changes stream joins
+    /// as without it.
+    pub fn waits_for_postgres_changes(mut self, on: bool) -> Self {
+        self.waits_for_postgres_changes = on;
+        self
+    }
+
+    /// The `postgres_changes_options` object of a join, as supabase-swift's
+    /// `PostgresChangesOptions`: the server's wait in whole milliseconds.
+    /// `None` when the channel does not wait for the Postgres changes.
+    pub(crate) fn postgres_changes_options(&self) -> Option<serde_json::Value> {
+        self.waits_for_postgres_changes.then(|| {
+            let timeout = u64::try_from(POSTGRES_CHANGES_TIMEOUT.as_millis()).unwrap_or(u64::MAX);
+            serde_json::json!({"wait": true, "timeout": timeout})
+        })
+    }
+
+    /// How much longer than the client's timeout the reply to a join with
+    /// `bindings` may take, as supabase-swift's `extraJoinTimeout`: the
+    /// server's wait for the Postgres changes, when the channel waits for
+    /// them and has one.
+    pub(crate) fn extra_join_timeout(&self, bindings: &[PostgresChangesOptions]) -> Duration {
+        if self.waits_for_postgres_changes && !bindings.is_empty() {
+            POSTGRES_CHANGES_TIMEOUT
+        } else {
+            Duration::ZERO
+        }
     }
 }
 

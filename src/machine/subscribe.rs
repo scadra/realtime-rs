@@ -36,8 +36,9 @@ pub(super) fn rejoin_delay(attempt: u32) -> Duration {
 
 /// The payload of a `phx_join`, as supabase-swift's `RealtimeJoinConfig`
 /// encodes `configuration` and the Postgres changes `bindings` in order, and
-/// `access_token` when a token is set. The other options of broadcast,
-/// presence and Postgres changes come with their issues.
+/// `access_token` when a token is set, with the `postgres_changes_options`
+/// of a channel that waits for its Postgres changes. The other options of
+/// broadcast and presence come with their issues.
 fn join_payload(
     version: &str,
     configuration: &RealtimeChannelConfiguration,
@@ -52,7 +53,7 @@ fn join_payload(
     if let Some(replay) = &configuration.replay {
         broadcast["replay"] = replay.join_config();
     }
-    let config = json!({
+    let mut config = json!({
         "broadcast": broadcast,
         "presence": {"key": "", "enabled": false},
         "postgres_changes": bindings
@@ -61,6 +62,9 @@ fn join_payload(
             .collect::<Vec<_>>(),
         "private": configuration.private,
     });
+    if let Some(options) = configuration.postgres_changes_options() {
+        config["postgres_changes_options"] = options;
+    }
     let mut payload = Map::from_iter([
         ("config".to_owned(), config),
         ("version".to_owned(), Value::from(version)),
@@ -174,6 +178,7 @@ impl Machine {
             &record.bindings,
             self.tokens.token(),
         );
+        let extra_join_timeout = record.configuration.extra_join_timeout(&record.bindings);
         let mut effects = self.set_phase(
             channel,
             Phase::Joining {
@@ -190,7 +195,8 @@ impl Machine {
         }));
         effects.push(Effect::Schedule(
             TimerId::JoinTimeout { channel, ref_ },
-            self.options.timeout,
+            // A wait the caller sets may be as long as `Duration::MAX`.
+            self.options.timeout.saturating_add(extra_join_timeout),
         ));
         effects
     }
