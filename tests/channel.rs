@@ -2264,3 +2264,28 @@ async fn sends_the_postgres_changes_wait_in_the_join_of_a_channel_that_waits() {
         "{join}"
     );
 }
+
+#[tokio::test]
+async fn subscribes_a_channel_that_waits_the_longest_for_its_postgres_changes() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel_with(
+        "room:lobby",
+        RealtimeChannelConfiguration::new()
+            .waits_for_postgres_changes(true)
+            .postgres_changes_timeout(Duration::MAX),
+    );
+    let _todos = channel.postgres_changes(todo_inserts());
+    let join = join_of(&server, &channel).await;
+    assert_eq!(
+        (
+            &join[4]["config"]["postgres_changes_options"],
+            channel.status()
+        ),
+        (
+            &json!({"wait": true, "timeout": u64::MAX}),
+            RealtimeChannelStatus::Subscribed
+        ),
+        "{join}"
+    );
+}

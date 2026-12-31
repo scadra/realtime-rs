@@ -991,3 +991,45 @@ fn grows_the_timeout_of_the_rejoin_for_a_new_binding_by_the_wait() {
         ]
     );
 }
+
+#[test]
+fn sends_the_wait_it_is_given_and_grows_the_join_timeout_by_it() {
+    let mut harness = Harness::connected(SocketId(1));
+    assert_eq!(
+        harness.handle(subscribe_configured(
+            WaiterId(2),
+            waiting().postgres_changes_timeout(Duration::from_secs(20)),
+            vec![todo_inserts()]
+        )),
+        [
+            channel_status(RealtimeChannelStatus::Subscribing { attempt: 1 }),
+            join_waiting(
+                "1",
+                json!([{"event": "INSERT", "schema": "public", "table": "todos"}]),
+                json!({"wait": true, "timeout": 20000})
+            ),
+            Effect::Schedule(join_timeout("1"), JOIN_TIMEOUT + Duration::from_secs(20)),
+        ]
+    );
+}
+
+#[test]
+fn schedules_the_join_timeout_at_the_longest_duration_for_the_longest_wait() {
+    let mut harness = Harness::connected(SocketId(1));
+    assert_eq!(
+        harness.handle(subscribe_configured(
+            WaiterId(2),
+            waiting().postgres_changes_timeout(Duration::MAX),
+            vec![todo_inserts()]
+        )),
+        [
+            channel_status(RealtimeChannelStatus::Subscribing { attempt: 1 }),
+            join_waiting(
+                "1",
+                json!([{"event": "INSERT", "schema": "public", "table": "todos"}]),
+                json!({"wait": true, "timeout": u64::MAX})
+            ),
+            Effect::Schedule(join_timeout("1"), Duration::MAX),
+        ]
+    );
+}

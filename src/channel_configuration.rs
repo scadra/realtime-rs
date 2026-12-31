@@ -6,8 +6,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::PostgresChangesOptions;
 
 /// How long the server waits for the Postgres changes to be set up before
-/// it refuses the join, as supabase-swift's default `subscriptionTimeout`.
-const POSTGRES_CHANGES_TIMEOUT: Duration = Duration::from_secs(15);
+/// it refuses the join by default, as supabase-swift's
+/// `subscriptionTimeout`.
+const DEFAULT_POSTGRES_CHANGES_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// The options of a channel, set when
 /// [`RealtimeClient::channel_with`](crate::RealtimeClient::channel_with)
@@ -35,7 +36,7 @@ const POSTGRES_CHANGES_TIMEOUT: Duration = Duration::from_secs(15);
 /// #![deny(unused_must_use)]
 /// supabase_realtime::RealtimeChannelConfiguration::new().receives_own_broadcasts(true);
 /// ```
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 #[must_use = "a configuration does nothing until a channel is created with it"]
 pub struct RealtimeChannelConfiguration {
@@ -45,6 +46,20 @@ pub struct RealtimeChannelConfiguration {
     /// The replay window. `None` replays nothing.
     pub(crate) replay: Option<BroadcastReplay>,
     pub(crate) waits_for_postgres_changes: bool,
+    pub(crate) postgres_changes_timeout: Duration,
+}
+
+impl Default for RealtimeChannelConfiguration {
+    fn default() -> Self {
+        RealtimeChannelConfiguration {
+            receives_own_broadcasts: false,
+            acknowledges_broadcasts: false,
+            private: false,
+            replay: None,
+            waits_for_postgres_changes: false,
+            postgres_changes_timeout: DEFAULT_POSTGRES_CHANGES_TIMEOUT,
+        }
+    }
 }
 
 impl RealtimeChannelConfiguration {
@@ -113,12 +128,26 @@ impl RealtimeChannelConfiguration {
     /// when the server could not set them up.
     ///
     /// When `true`, the server holds the join reply until the changes are
-    /// set up, for 15 seconds at most, and the join timeout grows by that
-    /// wait. A server that cannot set them up in time refuses the join, and
-    /// `subscribe` fails. A channel with no Postgres changes stream joins
-    /// as without it.
+    /// set up, for the
+    /// [`postgres_changes_timeout`](RealtimeChannelConfiguration::postgres_changes_timeout)
+    /// at most, and the join timeout grows by that wait. A server that
+    /// cannot set them up in time refuses the join, and `subscribe` fails.
+    /// A channel with no Postgres changes stream joins as without it.
     pub fn waits_for_postgres_changes(mut self, on: bool) -> Self {
         self.waits_for_postgres_changes = on;
+        self
+    }
+
+    /// Sets how long the server waits for the channel's Postgres changes to
+    /// be set up before it refuses the join, as supabase-swift's
+    /// `subscriptionTimeout`. Defaults to 15 seconds.
+    ///
+    /// Used only when the channel
+    /// [waits for its Postgres changes](RealtimeChannelConfiguration::waits_for_postgres_changes).
+    /// The join sends it in whole milliseconds, the rest dropped, and the
+    /// server caps it.
+    pub fn postgres_changes_timeout(mut self, timeout: Duration) -> Self {
+        self.postgres_changes_timeout = timeout;
         self
     }
 
@@ -127,7 +156,8 @@ impl RealtimeChannelConfiguration {
     /// `None` when the channel does not wait for the Postgres changes.
     pub(crate) fn postgres_changes_options(&self) -> Option<serde_json::Value> {
         self.waits_for_postgres_changes.then(|| {
-            let timeout = u64::try_from(POSTGRES_CHANGES_TIMEOUT.as_millis()).unwrap_or(u64::MAX);
+            let timeout =
+                u64::try_from(self.postgres_changes_timeout.as_millis()).unwrap_or(u64::MAX);
             serde_json::json!({"wait": true, "timeout": timeout})
         })
     }
@@ -138,7 +168,7 @@ impl RealtimeChannelConfiguration {
     /// them and has one.
     pub(crate) fn extra_join_timeout(&self, bindings: &[PostgresChangesOptions]) -> Duration {
         if self.waits_for_postgres_changes && !bindings.is_empty() {
-            POSTGRES_CHANGES_TIMEOUT
+            self.postgres_changes_timeout
         } else {
             Duration::ZERO
         }
@@ -229,7 +259,7 @@ mod tests {
     #[cfg(target_arch = "wasm32")]
     use wasm_bindgen_test::wasm_bindgen_test as test;
 
-    use super::BroadcastReplay;
+    use super::{BroadcastReplay, RealtimeChannelConfiguration};
 
     #[test]
     fn sends_since_in_unix_milliseconds_and_the_limit() {
@@ -265,6 +295,47 @@ mod tests {
         assert_eq!(
             BroadcastReplay::since(since).join_config(),
             json!({"since": -1500})
+        );
+    }
+
+    #[test]
+    fn sends_a_wait_of_15_seconds_by_default() {
+        assert_eq!(
+            RealtimeChannelConfiguration::new()
+                .waits_for_postgres_changes(true)
+                .postgres_changes_options(),
+            Some(json!({"wait": true, "timeout": 15000}))
+        );
+    }
+
+    #[test]
+    fn sends_the_wait_in_whole_milliseconds_with_the_rest_dropped() {
+        assert_eq!(
+            RealtimeChannelConfiguration::new()
+                .waits_for_postgres_changes(true)
+                .postgres_changes_timeout(Duration::from_micros(1_500_999))
+                .postgres_changes_options(),
+            Some(json!({"wait": true, "timeout": 1500}))
+        );
+    }
+
+    #[test]
+    fn sends_no_wait_for_a_timeout_alone() {
+        assert_eq!(
+            RealtimeChannelConfiguration::new()
+                .postgres_changes_timeout(Duration::from_secs(20))
+                .postgres_changes_options(),
+            None
+        );
+    }
+
+    #[test]
+    fn grows_the_join_timeout_by_nothing_without_the_wait() {
+        assert_eq!(
+            RealtimeChannelConfiguration::new()
+                .postgres_changes_timeout(Duration::from_secs(20))
+                .extra_join_timeout(&[crate::PostgresChangesOptions::new()]),
+            Duration::ZERO
         );
     }
 }
