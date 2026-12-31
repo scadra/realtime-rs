@@ -75,11 +75,16 @@ impl PresenceChange {
 }
 
 /// The presence sync of one channel, as supabase-swift's
-/// `PresenceTracker`: a `presence_state` replaces the state, and a
-/// `presence_diff` merges into it by key and `phx_ref`.
+/// `PresenceTracker`: a `presence_state` replaces the state, a
+/// `presence_diff` merges into it by key and `phx_ref`, and the diffs that
+/// come before the first state of a join wait for it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PresenceTracker {
     state: PresenceState,
+    /// Whether the current join's first `presence_state` came.
+    has_state: bool,
+    /// The diffs that came before it, in order.
+    pending_diffs: Vec<Diff>,
 }
 
 impl PresenceTracker {
@@ -88,10 +93,28 @@ impl PresenceTracker {
         &self.state
     }
 
-    /// Replaces the state with the `presence_state` payload `raw`, and
-    /// returns the entries it adds and removes.
+    /// Whether the current join's first `presence_state` came.
+    pub(crate) fn has_state(&self) -> bool {
+        self.has_state
+    }
+
+    /// Starts a new join, as supabase-swift's `waitForNextState`. The state
+    /// stays until the join's first `presence_state`, which is diffed
+    /// against it, so a rejoin reports only real joins and leaves.
+    pub(crate) fn wait_for_next_state(&mut self) {
+        self.has_state = false;
+        self.pending_diffs.clear();
+    }
+
+    /// Replaces the state with the `presence_state` payload `raw` and the
+    /// diffs that waited for it, and returns the entries they add and
+    /// remove, each one once.
     pub(crate) fn apply_state(&mut self, raw: &Map<String, Value>) -> PresenceChange {
         let before = std::mem::replace(&mut self.state.entries, decode(raw));
+        self.has_state = true;
+        for diff in std::mem::take(&mut self.pending_diffs) {
+            self.merge(diff);
+        }
         let keys = before
             .keys()
             .chain(self.state.entries.keys())
@@ -101,9 +124,14 @@ impl PresenceTracker {
     }
 
     /// Merges the `presence_diff` payload `raw` into the state, and returns
-    /// the entries it adds and removes.
-    pub(crate) fn apply_diff(&mut self, raw: &Map<String, Value>) -> PresenceChange {
+    /// the entries it adds and removes. Before the join's first state, the
+    /// diff waits for it, and `None` comes back.
+    pub(crate) fn apply_diff(&mut self, raw: &Map<String, Value>) -> Option<PresenceChange> {
         let diff = Diff::decode(raw);
+        if !self.has_state {
+            self.pending_diffs.push(diff);
+            return None;
+        }
         let keys = diff.keys();
         // Only the keys the diff names can change, so only they are kept.
         let before = keys
@@ -111,7 +139,7 @@ impl PresenceTracker {
             .filter_map(|key| Some((key.clone(), self.state.entries.get(key)?.clone())))
             .collect();
         self.merge(diff);
-        change(&before, &self.state.entries, &keys)
+        Some(change(&before, &self.state.entries, &keys))
     }
 
     /// Merges `diff` into the state, as supabase-swift's
@@ -389,10 +417,12 @@ mod tests {
     #[test]
     fn adds_a_joined_entry_to_the_other_entries_of_its_key() {
         let mut tracker = tracking_ana();
-        let change = tracker.apply_diff(&diff(
-            json!({"u1": metas(&[("r2", None, "ana-phone")])}),
-            json!({}),
-        ));
+        let change = tracker
+            .apply_diff(&diff(
+                json!({"u1": metas(&[("r2", None, "ana-phone")])}),
+                json!({}),
+            ))
+            .unwrap();
         assert_eq!(
             (
                 refs(tracker.state().entries(), "u1"),
@@ -410,10 +440,12 @@ mod tests {
             json!({"u1": metas(&[("r2", None, "ana-phone")])}),
             json!({}),
         ));
-        let change = tracker.apply_diff(&diff(
-            json!({}),
-            json!({"u1": metas(&[("r1", None, "ana")])}),
-        ));
+        let change = tracker
+            .apply_diff(&diff(
+                json!({}),
+                json!({"u1": metas(&[("r1", None, "ana")])}),
+            ))
+            .unwrap();
         assert_eq!(
             (
                 refs(tracker.state().entries(), "u1"),
@@ -438,10 +470,12 @@ mod tests {
     #[test]
     fn carries_the_previous_ref_of_an_update() {
         let mut tracker = tracking_ana();
-        let change = tracker.apply_diff(&diff(
-            json!({"u1": metas(&[("r2", Some("r1"), "ana!")])}),
-            json!({"u1": metas(&[("r1", None, "ana")])}),
-        ));
+        let change = tracker
+            .apply_diff(&diff(
+                json!({"u1": metas(&[("r2", Some("r1"), "ana!")])}),
+                json!({"u1": metas(&[("r1", None, "ana")])}),
+            ))
+            .unwrap();
         let entries = tracker.state().entries();
         assert_eq!(
             (
@@ -462,13 +496,15 @@ mod tests {
     #[test]
     fn reports_only_the_entries_that_really_changed() {
         let mut tracker = tracking_ana();
-        let change = tracker.apply_diff(&diff(
-            json!({"u1": metas(&[("r1", None, "ana")])}),
-            json!({
-                "u1": metas(&[("r9", None, "ghost")]),
-                "u2": metas(&[("r8", None, "ghost")]),
-            }),
-        ));
+        let change = tracker
+            .apply_diff(&diff(
+                json!({"u1": metas(&[("r1", None, "ana")])}),
+                json!({
+                    "u1": metas(&[("r9", None, "ghost")]),
+                    "u2": metas(&[("r8", None, "ghost")]),
+                }),
+            ))
+            .unwrap();
         assert_eq!(
             (change.is_empty(), refs(tracker.state().entries(), "u1")),
             (true, vec!["r1"]),
@@ -493,10 +529,12 @@ mod tests {
     #[test]
     fn reports_the_tracked_payload_of_a_leave() {
         let mut tracker = tracking_ana();
-        let change = tracker.apply_diff(&diff(
-            json!({}),
-            json!({"u1": {"metas": [{"phx_ref": "r1"}]}}),
-        ));
+        let change = tracker
+            .apply_diff(&diff(
+                json!({}),
+                json!({"u1": {"metas": [{"phx_ref": "r1"}]}}),
+            ))
+            .unwrap();
         assert_eq!(
             change.leaves["u1"][0].payload(),
             &object(json!({"name": "ana"}))
@@ -506,11 +544,122 @@ mod tests {
     #[test]
     fn reads_joins_and_leaves_that_are_not_objects_as_empty() {
         let mut tracker = tracking_ana();
-        let change = tracker.apply_diff(&diff(json!("junk"), json!(["u1"])));
+        let change = tracker
+            .apply_diff(&diff(json!("junk"), json!(["u1"])))
+            .unwrap();
         assert_eq!(
             (change.is_empty(), refs(tracker.state().entries(), "u1")),
             (true, vec!["r1"]),
             "{change:?}"
+        );
+    }
+
+    #[test]
+    fn applies_a_diff_that_comes_before_the_first_state_after_it() {
+        let mut tracker = PresenceTracker::default();
+        let early = tracker.apply_diff(&diff(
+            json!({"u2": metas(&[("r2", None, "bo")])}),
+            json!({}),
+        ));
+        let waiting = tracker.state().entries().is_empty();
+        let change = tracker.apply_state(&object(json!({"u1": metas(&[("r1", None, "ana")])})));
+        assert_eq!(
+            (
+                early,
+                waiting,
+                tracker
+                    .state()
+                    .entries()
+                    .keys()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+                change.joins.keys().map(String::as_str).collect::<Vec<_>>(),
+            ),
+            (None, true, vec!["u1", "u2"], vec!["u1", "u2"])
+        );
+    }
+
+    #[test]
+    fn keeps_the_state_on_a_new_join_and_diffs_its_first_state_against_it() {
+        let mut tracker = PresenceTracker::default();
+        tracker.apply_state(&object(json!({
+            "u1": metas(&[("r1", None, "ana")]),
+            "u2": metas(&[("r2", None, "bo")]),
+        })));
+        tracker.wait_for_next_state();
+        let kept: Vec<_> = tracker.state().entries().keys().cloned().collect();
+        let queued = tracker.apply_diff(&diff(
+            json!({"u3": metas(&[("r3", None, "cy")])}),
+            json!({}),
+        ));
+        let change = tracker.apply_state(&object(json!({"u1": metas(&[("r1", None, "ana")])})));
+        assert_eq!(
+            (
+                kept,
+                queued,
+                tracker
+                    .state()
+                    .entries()
+                    .keys()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+                change.joins.keys().map(String::as_str).collect::<Vec<_>>(),
+                change.leaves.keys().map(String::as_str).collect::<Vec<_>>(),
+            ),
+            (
+                vec!["u1".to_owned(), "u2".to_owned()],
+                None,
+                vec!["u1", "u3"],
+                vec!["u3"],
+                vec!["u2"],
+            )
+        );
+    }
+
+    #[test]
+    fn forgets_the_waiting_diffs_on_a_new_join() {
+        let mut tracker = PresenceTracker::default();
+        tracker.apply_diff(&diff(
+            json!({"u2": metas(&[("r2", None, "bo")])}),
+            json!({}),
+        ));
+        tracker.wait_for_next_state();
+        tracker.apply_state(&object(json!({"u1": metas(&[("r1", None, "ana")])})));
+        assert_eq!(
+            tracker
+                .state()
+                .entries()
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["u1"]
+        );
+    }
+
+    #[test]
+    fn counts_each_entry_of_a_waiting_diff_that_overlaps_the_state_once() {
+        let mut tracker = PresenceTracker::default();
+        tracker.apply_diff(&diff(
+            json!({"u1": metas(&[("r1", None, "ana")])}),
+            json!({"u2": metas(&[("r2", None, "bo")])}),
+        ));
+        let change = tracker.apply_state(&object(json!({
+            "u1": metas(&[("r1", None, "ana")]),
+            "u2": metas(&[("r2", None, "bo")]),
+        })));
+        assert_eq!(
+            (
+                tracker
+                    .state()
+                    .entries()
+                    .keys()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+                refs(&change.joins, "u1"),
+                change.joins.contains_key("u2"),
+                change.leaves.is_empty(),
+            ),
+            (vec!["u1"], vec!["r1"], false, true)
         );
     }
 }

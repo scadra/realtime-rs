@@ -167,6 +167,8 @@ impl Machine {
         record.shutdown_error = None;
         record.sent_access_token = self.tokens.token().cloned();
         record.joined_bindings = record.bindings.clone();
+        // A new join waits for its own first presence state.
+        record.presence.wait_for_next_state();
         let topic = record.wire_topic.clone();
         tracing::debug!(
             "Sending phx_join for channel '{}' (ref: {ref_}, attempt: {attempt})",

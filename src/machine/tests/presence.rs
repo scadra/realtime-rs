@@ -2,7 +2,7 @@
 //! presence state and diffs the server sends it.
 
 use super::*;
-use crate::{PresenceEntry, PresenceState, machine::Delivery};
+use crate::{PostgresChangesOptions, PresenceEntry, PresenceState, machine::Delivery};
 
 // On wasm32 the tests run in Node and in Chrome under wasm-bindgen-test.
 #[cfg(target_arch = "wasm32")]
@@ -249,5 +249,64 @@ fn delivers_nothing_for_a_presence_diff_that_changes_nothing() {
     assert_eq!(
         harness.handle(presence_diff(alice_state(), bob_state())),
         []
+    );
+}
+
+#[test]
+fn waits_for_the_first_state_with_a_diff_that_comes_before_it() {
+    let mut harness = subscribed_with_presence(SocketId(1));
+    assert_eq!(harness.handle(presence_diff(bob_state(), json!({}))), []);
+    assert_eq!(
+        harness.handle(presence_state(alice_state())),
+        [delivered_state(vec![
+            ("alice", vec![entry("r1", "alice")]),
+            ("bob", vec![entry("r2", "bob")]),
+        ])]
+    );
+}
+
+#[test]
+fn waits_for_the_first_state_of_a_new_join_with_a_diff() {
+    let mut harness = subscribed_with_presence(SocketId(1));
+    harness.handle(presence_state(alice_state()));
+    harness.handle(Event::BindingsChanged {
+        channel: CHANNEL,
+        bindings: vec![PostgresChangesOptions::new().table("todos")],
+    });
+    assert_eq!(harness.handle(presence_diff(bob_state(), json!({}))), []);
+    assert_eq!(
+        harness.handle(server_message(
+            Some("3"),
+            None,
+            "presence_state",
+            alice_state()
+        )),
+        [delivered_state(vec![
+            ("alice", vec![entry("r1", "alice")]),
+            ("bob", vec![entry("r2", "bob")]),
+        ])]
+    );
+}
+
+#[test]
+fn drops_a_diff_before_the_first_state_of_a_join_without_presence() {
+    let mut harness = Harness::subscribed(SocketId(1));
+    assert_eq!(harness.handle(presence_diff(bob_state(), json!({}))), []);
+    assert_eq!(
+        harness.handle(presence_state(alice_state())),
+        [delivered_state(vec![("alice", vec![entry("r1", "alice")])])]
+    );
+}
+
+#[test]
+fn merges_a_diff_after_the_first_state_of_a_join_without_presence() {
+    let mut harness = Harness::subscribed(SocketId(1));
+    harness.handle(presence_state(alice_state()));
+    assert_eq!(
+        harness.handle(presence_diff(bob_state(), json!({}))),
+        [delivered_state(vec![
+            ("alice", vec![entry("r1", "alice")]),
+            ("bob", vec![entry("r2", "bob")]),
+        ])]
     );
 }

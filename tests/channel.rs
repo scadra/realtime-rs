@@ -2442,3 +2442,28 @@ async fn merges_the_presence_diffs_the_server_sends() {
         "{left:?}"
     );
 }
+
+#[tokio::test]
+async fn applies_a_presence_diff_that_comes_before_the_state_after_it() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel_with(
+        "room:lobby",
+        RealtimeChannelConfiguration::new().presence_enabled(true),
+    );
+    let (subscribed, mut socket) = tokio::join!(channel.subscribe(), accept_and_confirm(&server));
+    subscribed.unwrap();
+    presence_diff(
+        &mut socket,
+        json!({"bob": {"metas": [{"phx_ref": "r2", "name": "bob"}]}}),
+        json!({}),
+    )
+    .await;
+    presence_state(
+        &mut socket,
+        json!({"alice": {"metas": [{"phx_ref": "r1", "name": "alice"}]}}),
+    )
+    .await;
+    let state = presence_keys(&channel, &["alice", "bob"]).await;
+    assert_eq!(state.entries()["bob"][0].ref_(), "r2", "{state:?}");
+}

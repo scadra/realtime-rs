@@ -402,3 +402,20 @@ fn logs_a_push_with_no_reply_in_time() {
         "{logs}"
     );
 }
+
+#[test]
+fn logs_a_presence_diff_dropped_before_the_state_of_a_join_without_presence() {
+    let mut harness = Harness::subscribed(SocketId(1));
+    let logs = logs_of(|| {
+        harness.handle(server_message(
+            None,
+            None,
+            "presence_diff",
+            json!({"joins": {}, "leaves": {}}),
+        ))
+    });
+    assert!(
+        logs.contains("Dropping a presence diff on 'room:lobby': the join has no presence state"),
+        "{logs}"
+    );
+}

@@ -112,18 +112,29 @@ impl Machine {
 
     /// Applies the `presence_state` or `presence_diff` `message` to
     /// `channel`, and delivers the new state unless the sync changed
-    /// nothing, as
-    /// supabase-swift's `receivePresence`.
+    /// nothing, as supabase-swift's `receivePresence`. A diff before the
+    /// join's first state waits for it, unless the join has no presence:
+    /// then it is dropped, where supabase-swift keeps it without bound.
     fn receive_presence(&mut self, message: &Message, channel: ChannelId) -> Vec<Effect> {
         let Some(record) = self.channels.get_mut(&channel) else {
             return Vec::new();
         };
         let change = if message.event == "presence_state" {
-            record.presence.apply_state(&message.payload)
-        } else {
+            Some(record.presence.apply_state(&message.payload))
+        } else if record.presence.has_state() || record.configuration.presence_enabled {
             record.presence.apply_diff(&message.payload)
+        } else {
+            // A public channel gets the diffs of its members even when its
+            // join did not ask for presence, and no state ever comes for
+            // them to wait for.
+            tracing::debug!(
+                "Dropping a presence diff on '{}': the join has no presence state",
+                super::topic(&message.topic)
+            );
+            return Vec::new();
         };
-        if change.is_empty() {
+        // A diff that waits for the join's first state changes nothing yet.
+        if change.is_none_or(|change| change.is_empty()) {
             return Vec::new();
         }
         vec![Effect::Deliver(
