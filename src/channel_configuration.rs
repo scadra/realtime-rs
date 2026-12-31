@@ -171,7 +171,9 @@ impl RealtimeChannelConfiguration {
     /// supabase-swift's `Presence.isEnabled`. Defaults to `false`.
     ///
     /// With it on, the server sends the channel the presence state and its
-    /// changes.
+    /// changes, which
+    /// [`RealtimeChannel::presence_state`](crate::RealtimeChannel::presence_state)
+    /// reads.
     pub fn presence_enabled(mut self, on: bool) -> Self {
         self.presence_enabled = on;
         self

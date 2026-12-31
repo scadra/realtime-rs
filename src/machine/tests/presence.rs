@@ -1,6 +1,8 @@
-//! The presence of a channel: the key and the flag its join sends.
+//! The presence of a channel: the key and the flag its join sends, and the
+//! presence state the server sends it.
 
 use super::*;
+use crate::{PresenceEntry, PresenceState, machine::Delivery};
 
 // On wasm32 the tests run in Node and in Chrome under wasm-bindgen-test.
 #[cfg(target_arch = "wasm32")]
@@ -77,5 +79,114 @@ fn sends_the_presence_key_and_flag_in_a_rejoin() {
             join_with_presence("2", json!({"key": "u1", "enabled": true})),
             schedule_join_timeout("2"),
         ]
+    );
+}
+
+/// A machine connected on `socket` whose channel joined with presence on
+/// and ref `"1"`, with every effect of getting there already checked.
+fn subscribed_with_presence(socket: SocketId) -> Harness {
+    let mut harness = Harness::connected(socket);
+    harness.handle(subscribe_configured(
+        WaiterId(2),
+        RealtimeChannelConfiguration::new().presence_enabled(true),
+    ));
+    assert_eq!(
+        harness.handle(reply("1", "ok", json!({}))),
+        [
+            Effect::Resume(WaiterId(2), Outcome::Success),
+            channel_status(RealtimeChannelStatus::Subscribed),
+            cancel_join_timeout("1"),
+        ]
+    );
+    harness
+}
+
+/// The `presence_state` `payload` for the join `"1"`.
+fn presence_state(payload: Value) -> Event {
+    server_message(Some("1"), None, "presence_state", payload)
+}
+
+/// The presence of `alice` on one device, with ref `r1`.
+fn alice_state() -> Value {
+    json!({"alice": {"metas": [{"phx_ref": "r1", "name": "alice"}]}})
+}
+
+/// The presence of `bob` on one device, with ref `r2`.
+fn bob_state() -> Value {
+    json!({"bob": {"metas": [{"phx_ref": "r2", "name": "bob"}]}})
+}
+
+/// The entry of `name` with ref `ref_` and the payload `{"name": name}`.
+fn entry(ref_: &str, name: &str) -> PresenceEntry {
+    let Value::Object(payload) = json!({"name": name}) else {
+        unreachable!("the payload is an object");
+    };
+    PresenceEntry {
+        ref_: ref_.to_owned(),
+        previous_ref: None,
+        payload,
+    }
+}
+
+/// The delivery of the presence state that holds `entries`, by key.
+fn delivered_state(entries: Vec<(&str, Vec<PresenceEntry>)>) -> Effect {
+    Effect::Deliver(
+        CHANNEL,
+        Delivery::Presence(PresenceState {
+            entries: entries
+                .into_iter()
+                .map(|(key, entries)| (key.to_owned(), entries))
+                .collect(),
+        }),
+    )
+}
+
+#[test]
+fn delivers_the_state_of_a_first_presence_state() {
+    let mut harness = subscribed_with_presence(SocketId(1));
+    assert_eq!(
+        harness.handle(presence_state(alice_state())),
+        [delivered_state(vec![("alice", vec![entry("r1", "alice")])])]
+    );
+}
+
+#[test]
+fn delivers_the_state_of_a_presence_state_that_replaces_the_state() {
+    let mut harness = subscribed_with_presence(SocketId(1));
+    harness.handle(presence_state(alice_state()));
+    assert_eq!(
+        harness.handle(presence_state(bob_state())),
+        [delivered_state(vec![("bob", vec![entry("r2", "bob")])])]
+    );
+}
+
+#[test]
+fn delivers_the_state_of_a_presence_state_that_only_removes_entries() {
+    let mut harness = subscribed_with_presence(SocketId(1));
+    harness.handle(presence_state(json!({
+        "alice": {"metas": [{"phx_ref": "r1", "name": "alice"}]},
+        "bob": {"metas": [{"phx_ref": "r2", "name": "bob"}]},
+    })));
+    assert_eq!(
+        harness.handle(presence_state(alice_state())),
+        [delivered_state(vec![("alice", vec![entry("r1", "alice")])])]
+    );
+}
+
+#[test]
+fn delivers_nothing_for_a_presence_state_that_changes_nothing() {
+    let mut harness = subscribed_with_presence(SocketId(1));
+    harness.handle(presence_state(alice_state()));
+    assert_eq!(harness.handle(presence_state(alice_state())), []);
+}
+
+#[test]
+fn delivers_nothing_for_a_presence_state_with_only_malformed_metas() {
+    let mut harness = subscribed_with_presence(SocketId(1));
+    assert_eq!(
+        harness.handle(presence_state(
+            json!({"alice": {"metas": [{"name": "no ref"}]}})
+        )),
+        []
     );
 }

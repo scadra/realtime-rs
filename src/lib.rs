@@ -71,6 +71,7 @@ mod log_level;
 mod machine;
 mod postgres_change;
 mod postgres_filter;
+mod presence;
 mod protocol;
 mod shell;
 mod status;
@@ -97,6 +98,7 @@ pub use postgres_change::{
 pub use postgres_filter::{
     RealtimePostgresFilter, RealtimePostgresFilterValue, RealtimePostgresIsValue,
 };
+pub use presence::{PresenceEntry, PresenceState};
 /// The `serde` version of the `DeserializeOwned` bound of
 /// [`BroadcastMessage::decode`].
 ///

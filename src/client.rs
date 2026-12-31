@@ -14,13 +14,13 @@ use std::{
 
 use futures_core::Stream;
 use futures_util::future::join_all;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::{
     BroadcastMessage, ErrorKind, HeartbeatEvent, PostgresChange, PostgresChangesOptions,
-    RealtimeChannel, RealtimeChannelConfiguration, RealtimeChannelEvent, RealtimeChannelStatus,
-    RealtimeClientStatus, RealtimeError, RealtimeServerLogLevel, Result, WebSocketTransport,
-    endpoint,
+    PresenceState, RealtimeChannel, RealtimeChannelConfiguration, RealtimeChannelEvent,
+    RealtimeChannelStatus, RealtimeClientStatus, RealtimeError, RealtimeServerLogLevel, Result,
+    WebSocketTransport, endpoint,
     http::Http,
     machine::{AccessToken, ChannelId, Delivery, Options, Outcome, WaiterId},
     shell::{self, Input, Shared, Shell},
@@ -130,7 +130,8 @@ pub(crate) struct Registry {
 
 /// A live channel, the subscribers of its status, those of its broadcasts
 /// with the event each one listens to, those of its Postgres changes with
-/// their options, in the order they were opened, and those of its events.
+/// their options, in the order they were opened, those of its events, and
+/// its presence state.
 struct Registered {
     channel: RealtimeChannel,
     subscribers: Vec<mpsc::UnboundedSender<RealtimeChannelStatus>>,
@@ -140,6 +141,7 @@ struct Registered {
         mpsc::UnboundedSender<PostgresChange>,
     )>,
     events: Vec<mpsc::UnboundedSender<RealtimeChannelEvent>>,
+    presence: watch::Sender<PresenceState>,
 }
 
 impl Registry {
@@ -287,7 +289,20 @@ impl Registry {
             Delivery::Event(event) => entry
                 .events
                 .retain(|subscriber| subscriber.send(event.clone()).is_ok()),
+            Delivery::Presence(state) => {
+                entry.presence.send_replace(state);
+            }
         }
+    }
+
+    /// The presence state of `channel`, as of its last sync. A spent
+    /// channel reads an empty state.
+    pub(crate) fn presence_state(&self, channel: &RealtimeChannel) -> PresenceState {
+        self.entries
+            .iter()
+            .find(|entry| entry.channel.is(channel))
+            .map(|entry| entry.presence.borrow().clone())
+            .unwrap_or_default()
     }
 
     /// Publishes `status` for the live channel `id`. A spent channel keeps
@@ -471,6 +486,7 @@ impl RealtimeClient {
             broadcasts: Vec::new(),
             postgres: Vec::new(),
             events: Vec::new(),
+            presence: watch::Sender::new(PresenceState::default()),
         });
         let _ = self.inner.inbox.send(Input::ChannelCreated(id));
         channel
@@ -1018,6 +1034,7 @@ mod tests {
             broadcasts: Vec::new(),
             postgres: Vec::new(),
             events: Vec::new(),
+            presence: watch::Sender::new(PresenceState::default()),
         });
         (registry, channel)
     }

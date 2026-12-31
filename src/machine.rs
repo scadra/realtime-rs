@@ -25,10 +25,11 @@ use std::{
 use serde_json::{Map, Value};
 
 use crate::{
-    BroadcastMessage, HeartbeatEvent, PostgresChange, PostgresChangesOptions,
+    BroadcastMessage, HeartbeatEvent, PostgresChange, PostgresChangesOptions, PresenceState,
     RealtimeChannelConfiguration, RealtimeChannelEvent, RealtimeChannelStatus,
     RealtimeClientStatus, RealtimeError,
     postgres_change::ServerPostgresBinding,
+    presence::PresenceTracker,
     protocol::{DecodedBroadcast, FramePayload, Message},
 };
 
@@ -334,6 +335,9 @@ pub(crate) enum Delivery {
     /// An event the server reports about the channel, for its event
     /// streams.
     Event(RealtimeChannelEvent),
+    /// The presence state a sync that changed the entries of the channel
+    /// left.
+    Presence(PresenceState),
 }
 
 /// The state of the connection.
@@ -425,6 +429,8 @@ struct ChannelRecord {
     /// The bindings the server echoed in its last join reply, with the ids
     /// its change frames name.
     server_changes: Vec<ServerPostgresBinding>,
+    /// The presence entries the server sent the channel.
+    presence: PresenceTracker,
     phase: Phase,
     /// The ref of the join that timed out while the channel waits to rejoin.
     /// A late `ok` for it still confirms the join.
@@ -462,6 +468,7 @@ impl ChannelRecord {
             bindings: Vec::new(),
             joined_bindings: Vec::new(),
             server_changes: Vec::new(),
+            presence: PresenceTracker::default(),
             phase: Phase::Unsubscribed,
             timed_out_join_ref: None,
             subscribe_waiters: Vec::new(),

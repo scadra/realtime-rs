@@ -35,7 +35,8 @@ impl Machine {
     }
 
     /// Routes a frame to the live channel of its topic: a broadcast or a
-    /// Postgres change goes to its streams. A frame for a topic with no live
+    /// Postgres change goes to its streams, and a presence state to its
+    /// presence. A frame for a topic with no live
     /// channel, or whose event is not handled yet, is dropped.
     fn receive_frame(&mut self, message: Message) -> Vec<Effect> {
         let Some(channel) = self.routed_channel(&message.topic, None) else {
@@ -56,6 +57,7 @@ impl Machine {
                 vec![Effect::Deliver(channel, Delivery::Broadcast(broadcast))]
             }
             "postgres_changes" => self.receive_postgres_change(&message, channel),
+            "presence_state" => self.receive_presence(&message, channel),
             _ => {
                 tracing::debug!(
                     "Dropping '{}' on '{}': unhandled event type",
@@ -105,6 +107,23 @@ impl Machine {
         vec![Effect::Deliver(
             channel,
             Delivery::PostgresChange { change, matched },
+        )]
+    }
+
+    /// Applies the `presence_state` `message` to `channel`, and delivers
+    /// the new state unless the sync changed nothing, as
+    /// supabase-swift's `receivePresence`.
+    fn receive_presence(&mut self, message: &Message, channel: ChannelId) -> Vec<Effect> {
+        let Some(record) = self.channels.get_mut(&channel) else {
+            return Vec::new();
+        };
+        let change = record.presence.apply_state(&message.payload);
+        if change.is_empty() {
+            return Vec::new();
+        }
+        vec![Effect::Deliver(
+            channel,
+            Delivery::Presence(record.presence.state().clone()),
         )]
     }
 

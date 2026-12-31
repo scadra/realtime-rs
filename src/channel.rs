@@ -17,8 +17,8 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::{
     BroadcastEvent, BroadcastMessage, BroadcastOptions, PostgresChange, PostgresChangesOptions,
-    RealtimeChannelConfiguration, RealtimeChannelEvent, RealtimeChannelStatus, RealtimeError,
-    Result, TypedBroadcastMessage,
+    PresenceState, RealtimeChannelConfiguration, RealtimeChannelEvent, RealtimeChannelStatus,
+    RealtimeError, Result, TypedBroadcastMessage,
     broadcast::checked_event,
     client::{Inner, JOIN_TIMEOUT, Registry, wait},
     machine::{ChannelId, Outcome, WaiterId},
@@ -120,6 +120,21 @@ impl RealtimeChannel {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// The clients present on the channel, as of the last presence sync, as
+    /// supabase-swift's `presenceState`.
+    ///
+    /// The server sends presence to a channel that asks for it with
+    /// [`RealtimeChannelConfiguration::presence_enabled`]. The state is empty
+    /// until the channel's first sync. A removed channel, or one whose client
+    /// is gone, reads an empty state.
+    pub fn presence_state(&self) -> PresenceState {
+        self.inner
+            .client
+            .upgrade()
+            .map(|client| client.registry().presence_state(self))
+            .unwrap_or_default()
     }
 
     /// Every status of the channel from now: the current one first, then

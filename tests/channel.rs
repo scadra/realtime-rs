@@ -2307,3 +2307,74 @@ async fn sends_the_presence_key_and_flag_in_the_join() {
         "{join}"
     );
 }
+
+/// Sends the server's `presence_state` `payload` for the join `"1"` of
+/// `room:lobby`.
+async fn presence_state(socket: &mut ServerSocket, payload: Value) {
+    let message = json!(["1", null, "realtime:room:lobby", "presence_state", payload]);
+    socket
+        .send(Message::text(message.to_string()))
+        .await
+        .unwrap();
+}
+
+/// Subscribes `room:lobby` with presence on, and sends it the presence of
+/// `alice`, with ref `r1`, once it holds it.
+async fn subscribed_with_alice(
+    server: &Server,
+    client: &RealtimeClient,
+) -> (supabase_realtime::RealtimeChannel, ServerSocket) {
+    let channel = client.channel_with(
+        "room:lobby",
+        RealtimeChannelConfiguration::new().presence_enabled(true),
+    );
+    let (subscribed, mut socket) = tokio::join!(channel.subscribe(), accept_and_confirm(server));
+    subscribed.unwrap();
+    presence_state(
+        &mut socket,
+        json!({"alice": {"metas": [{"phx_ref": "r1", "phx_ref_prev": "r0", "name": "alice"}]}}),
+    )
+    .await;
+    timeout(WAIT, async {
+        while channel.presence_state().entries().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    (channel, socket)
+}
+
+#[tokio::test]
+async fn holds_the_presence_state_the_server_sends() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let (channel, _socket) = subscribed_with_alice(&server, &client).await;
+    let state = channel.presence_state();
+    let alice = &state.entries()["alice"];
+    assert_eq!(
+        (
+            state.entries().len(),
+            alice.len(),
+            alice[0].ref_(),
+            alice[0].previous_ref(),
+            json!(alice[0].payload()),
+        ),
+        (1, 1, "r1", Some("r0"), json!({"name": "alice"})),
+        "{state:?}"
+    );
+}
+
+#[tokio::test]
+async fn reads_an_empty_presence_state_on_a_removed_channel() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let (channel, mut socket) = subscribed_with_alice(&server, &client).await;
+    let closed = async {
+        read_text(&mut socket).await;
+        close(&mut socket, "1", "2").await;
+    };
+    tokio::join!(client.remove_channel(&channel), closed);
+    let state = channel.presence_state();
+    assert!(state.entries().is_empty(), "{state:?}");
+}
