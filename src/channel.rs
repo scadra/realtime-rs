@@ -696,6 +696,13 @@ impl RealtimeChannel {
     /// waits for the join that succeeds. Once subscribed, the channel joins
     /// again on its own after the socket reconnects.
     ///
+    /// With
+    /// [`RealtimeChannelConfiguration::waits_for_postgres_changes`] and a
+    /// stream of Postgres changes, it returns only once the server has set
+    /// them up, and fails when the server cannot set them up in time. The
+    /// join timeout then grows by
+    /// [`RealtimeChannelConfiguration::postgres_changes_timeout`].
+    ///
     /// Fails with the server's reason when it refuses the join for good,
     /// such as [`ErrorKind::Unauthorized`](crate::ErrorKind::Unauthorized)
     /// for a refused token; with the connection's error when the client
