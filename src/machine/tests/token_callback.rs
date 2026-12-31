@@ -645,3 +645,50 @@ fn reads_no_expiry_from_a_token_with_an_empty_signature() {
     );
     assert_eq!(harness.handle(set_auth(&token)), [publish_token(&token)]);
 }
+
+#[test]
+fn ignores_the_presence_of_the_old_join_while_refreshing_the_token() {
+    let mut harness = Harness::connected_with_callback();
+    harness.handle(Event::Subscribe {
+        channel: CHANNEL,
+        topic: TOPIC.to_owned(),
+        configuration: RealtimeChannelConfiguration::new().presence_enabled(true),
+        bindings: Vec::new(),
+        waiter: WaiterId(2),
+    });
+    harness.handle(fetched("t1", 1));
+    harness.handle(expired("1"));
+    let alice = json!({"alice": {"metas": [{"phx_ref": "r1"}]}});
+    assert_eq!(
+        harness.handle(server_message(
+            Some("1"),
+            None,
+            "presence_state",
+            alice.clone()
+        )),
+        []
+    );
+    assert_eq!(
+        harness.machine.channels[&CHANNEL].presence.state(),
+        &crate::PresenceState::default()
+    );
+    harness.handle(fetched("t2", 2));
+    let state = crate::PresenceState {
+        entries: [(
+            "alice".to_owned(),
+            vec![crate::PresenceEntry {
+                ref_: "r1".to_owned(),
+                previous_ref: None,
+                payload: serde_json::Map::new(),
+            }],
+        )]
+        .into(),
+    };
+    assert_eq!(
+        harness.handle(server_message(Some("2"), None, "presence_state", alice)),
+        [Effect::Deliver(
+            CHANNEL,
+            crate::machine::Delivery::Presence(state)
+        )]
+    );
+}

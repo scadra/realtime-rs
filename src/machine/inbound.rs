@@ -115,10 +115,24 @@ impl Machine {
     /// nothing, as supabase-swift's `receivePresence`. A diff before the
     /// join's first state waits for it, unless the join has no presence:
     /// then it is dropped, where supabase-swift keeps it without bound.
+    /// Presence for a join that is not the current one is dropped.
     fn receive_presence(&mut self, message: &Message, channel: ChannelId) -> Vec<Effect> {
         let Some(record) = self.channels.get_mut(&channel) else {
             return Vec::new();
         };
+        // Presence for an earlier join carries that join's `join_ref`. The
+        // diffs the server fastlanes carry none.
+        if let Some(join_ref) = message
+            .join_ref
+            .as_deref()
+            .filter(|join_ref| record.current_join_ref() != Some(join_ref))
+        {
+            tracing::debug!(
+                "Ignoring presence for stale join_ref {join_ref} on '{}'",
+                super::topic(&message.topic)
+            );
+            return Vec::new();
+        }
         let change = if message.event == "presence_state" {
             Some(record.presence.apply_state(&message.payload))
         } else if record.presence.has_state() || record.configuration.presence_enabled {

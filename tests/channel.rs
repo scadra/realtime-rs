@@ -2467,3 +2467,26 @@ async fn applies_a_presence_diff_that_comes_before_the_state_after_it() {
     let state = presence_keys(&channel, &["alice", "bob"]).await;
     assert_eq!(state.entries()["bob"][0].ref_(), "r2", "{state:?}");
 }
+
+#[tokio::test]
+async fn ignores_a_presence_diff_for_a_stale_join() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let (channel, mut socket) = subscribed_with_alice(&server, &client).await;
+    let stale = json!([
+        "9",
+        null,
+        "realtime:room:lobby",
+        "presence_diff",
+        {"joins": {"bob": {"metas": [{"phx_ref": "r2"}]}}, "leaves": {}}
+    ]);
+    socket.send(Message::text(stale.to_string())).await.unwrap();
+    presence_diff(
+        &mut socket,
+        json!({"carol": {"metas": [{"phx_ref": "r3"}]}}),
+        json!({}),
+    )
+    .await;
+    let state = presence_keys(&channel, &["alice", "carol"]).await;
+    assert!(!state.entries().contains_key("bob"), "{state:?}");
+}

@@ -419,3 +419,14 @@ fn logs_a_presence_diff_dropped_before_the_state_of_a_join_without_presence() {
         "{logs}"
     );
 }
+
+#[test]
+fn logs_presence_for_a_stale_join() {
+    let mut harness = Harness::subscribed(SocketId(1));
+    let logs =
+        logs_of(|| harness.handle(server_message(Some("9"), None, "presence_state", json!({}))));
+    assert!(
+        logs.contains("Ignoring presence for stale join_ref 9 on 'room:lobby'"),
+        "{logs}"
+    );
+}

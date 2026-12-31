@@ -310,3 +310,54 @@ fn merges_a_diff_after_the_first_state_of_a_join_without_presence() {
         ])]
     );
 }
+
+#[test]
+fn ignores_a_presence_state_for_a_stale_join() {
+    let mut harness = subscribed_with_presence(SocketId(1));
+    assert_eq!(
+        harness.handle(server_message(
+            Some("9"),
+            None,
+            "presence_state",
+            alice_state()
+        )),
+        []
+    );
+    assert_eq!(
+        harness.machine.channels[&CHANNEL].presence.state(),
+        &PresenceState::default()
+    );
+}
+
+#[test]
+fn ignores_a_presence_diff_for_a_stale_join() {
+    let mut harness = subscribed_with_presence(SocketId(1));
+    harness.handle(presence_state(alice_state()));
+    assert_eq!(
+        harness.handle(server_message(
+            Some("9"),
+            None,
+            "presence_diff",
+            json!({"joins": bob_state(), "leaves": {}})
+        )),
+        []
+    );
+}
+
+#[test]
+fn takes_a_presence_diff_for_the_current_join() {
+    let mut harness = subscribed_with_presence(SocketId(1));
+    harness.handle(presence_state(alice_state()));
+    assert_eq!(
+        harness.handle(server_message(
+            Some("1"),
+            None,
+            "presence_diff",
+            json!({"joins": bob_state(), "leaves": {}})
+        )),
+        [delivered_state(vec![
+            ("alice", vec![entry("r1", "alice")]),
+            ("bob", vec![entry("r2", "bob")]),
+        ])]
+    );
+}
