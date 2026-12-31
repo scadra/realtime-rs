@@ -957,3 +957,50 @@ async fn fails_a_subscribe_that_waits_for_a_binding_on_a_missing_table() {
     );
     within_wait(client.disconnect()).await;
 }
+
+/// The filters of supabase-swift's `RefusedFilter` that the server refuses,
+/// on `rust_postgres_changes`, each with the part of the reason that names
+/// what it refuses.
+const REFUSED_FILTERS: [(&str, &str); 6] = [
+    ("id=like(all).{a%}", "like(all)"),
+    (r#"value->>"k"=eq.x"#, "invalid column for filter value->>"),
+    (
+        "id=not.not.eq.a",
+        r#"Error parsing `filter` params: ["not", "eq.a"]"#,
+    ),
+    ("id=eq", r#"Error parsing `filter` params: ["eq"]"#),
+    (
+        "id=eq.a,undefined",
+        r#"Error parsing `filter` params: ["undefined"]"#,
+    ),
+    ("id=eq.a,", "filter must not contain empty segments"),
+];
+
+#[test]
+#[ignore = "needs supabase start"]
+async fn reports_each_filter_the_server_refuses_and_stays_subscribed() {
+    let client = client(ANON_KEY);
+    let mut outcomes = Vec::new();
+    for (index, (filter, part)) in REFUSED_FILTERS.into_iter().enumerate() {
+        let channel = client.channel(format!("postgres-refused-filter-{index}"));
+        let _refused = channel.postgres_changes(
+            every_row_change()
+                .event(PostgresChangeEvent::Insert)
+                .filter(filter),
+        );
+        let mut events = channel.events();
+        within_wait(channel.subscribe()).await.unwrap();
+        let reason = refusal(&mut events).await;
+        outcomes.push((
+            filter,
+            reason.contains(part) && channel.status() == RealtimeChannelStatus::Subscribed,
+            reason,
+        ));
+        within_wait(client.remove_channel(&channel)).await;
+    }
+    assert!(
+        outcomes.iter().all(|(_, refused, _)| *refused),
+        "{outcomes:#?}"
+    );
+    within_wait(client.disconnect()).await;
+}
