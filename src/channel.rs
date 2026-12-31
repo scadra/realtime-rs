@@ -234,7 +234,36 @@ impl RealtimeChannel {
     /// [`RealtimeChannelEvent::PostgresChangesReady`] once its Postgres
     /// changes are set up. The stream keeps every event until it is read.
     /// It ends once the channel is removed or the client is gone, and at
-    /// once on a removed channel.
+    /// once on a removed channel. Open it before
+    /// [`RealtimeChannel::subscribe`], so it sees the events of that join.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # async fn run() -> supabase_realtime::Result<()> {
+    /// use supabase_realtime::{PostgresChangesOptions, RealtimeChannelEvent, RealtimeClient};
+    ///
+    /// let client = RealtimeClient::new("https://abc.supabase.co/realtime/v1", "anon-key")?;
+    /// let channel = client.channel("todos");
+    /// let mut todos = channel.postgres_changes(PostgresChangesOptions::new().table("todos"));
+    /// let mut events = channel.events();
+    /// channel.subscribe().await?;
+    /// while let Some(event) = events.next().await {
+    ///     match event {
+    ///         RealtimeChannelEvent::PostgresChangesReady => break,
+    ///         RealtimeChannelEvent::PostgresChangesFailed(reason) => {
+    ///             eprintln!("no changes: {reason}");
+    ///             return Ok(());
+    ///         }
+    ///         _ => {}
+    ///     }
+    /// }
+    /// while let Some(change) = todos.next().await {
+    ///     println!("{:?}", change.kind());
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn events(&self) -> ChannelEvents {
         let (subscriber, events) = mpsc::unbounded_channel();
         if let Some(client) = self.inner.client.upgrade() {
