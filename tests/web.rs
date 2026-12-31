@@ -832,3 +832,43 @@ async fn streams_only_the_rows_a_typed_filter_on_a_time_matches() {
     );
     within_wait(client.disconnect()).await;
 }
+
+/// How long a subscribe that waits for its Postgres changes may take, in
+/// milliseconds: the server's wait of 15 seconds, and the client's own 10.
+const WAITING_SUBSCRIBE_MILLIS: u32 = 25_000;
+
+#[test]
+#[ignore = "needs supabase start"]
+async fn streams_an_insert_made_right_after_a_subscribe_that_waits_for_the_changes() {
+    let client = client(ANON_KEY);
+    let channel = client.channel_with(
+        "postgres-live-wait",
+        RealtimeChannelConfiguration::new().waits_for_postgres_changes(true),
+    );
+    let id = fresh_row_id("wait");
+    let mut inserts = channel.postgres_changes(
+        every_row_change()
+            .event(PostgresChangeEvent::Insert)
+            .filter(RealtimePostgresFilter::eq("id", id.as_str())),
+    );
+    let subscribed = match select(
+        pin!(channel.subscribe()),
+        TimeoutFuture::new(WAITING_SUBSCRIBE_MILLIS),
+    )
+    .await
+    {
+        Either::Left((subscribed, _)) => subscribed,
+        Either::Right(_) => {
+            panic!("the subscribe did not return within {WAITING_SUBSCRIBE_MILLIS} ms")
+        }
+    };
+    assert!(subscribed.is_ok(), "{subscribed:?}");
+    insert_row(&id, "waited").await;
+    let change = within_wait(inserts.next()).await;
+    assert_eq!(
+        change.as_ref().and_then(row_id),
+        Some(id.as_str()),
+        "{change:?}"
+    );
+    within_wait(client.disconnect()).await;
+}
