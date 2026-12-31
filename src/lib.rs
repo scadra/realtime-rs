@@ -20,10 +20,19 @@
 //! filter of [`PostgresChangesOptions`] matches, built with
 //! [`RealtimePostgresFilter`], which quotes the values that need it and joins
 //! several conditions with [`RealtimePostgresFilter::and`], and decodes a row
-//! as a type with [`PostgresRow::decode`]; presence comes next. On wasm32 it
-//! opens its sockets through the WebSocket of its JavaScript host: a browser, a
-//! web worker, Deno, or Node 22 and later. The roadmap to 0.1.0 lists the work
-//! in order.
+//! as a type with [`PostgresRow::decode`]. [`RealtimeChannel::events`]
+//! reports when the server has set up those changes, as
+//! [`RealtimeChannelEvent::PostgresChangesReady`], or could not, as
+//! [`RealtimeChannelEvent::PostgresChangesFailed`], and a channel can wait
+//! for them in its join with
+//! [`RealtimeChannelConfiguration::waits_for_postgres_changes`], for at most
+//! [`RealtimeChannelConfiguration::postgres_changes_timeout`]. A channel that
+//! the server shuts down fails with [`ErrorKind::ChannelClosed`] and the
+//! server's reason, while a join that the server closes without a reason
+//! fails with [`ErrorKind::ChannelClosedByServer`]. Presence comes next. On
+//! wasm32 it opens its sockets through the WebSocket of its JavaScript host:
+//! a browser, a web worker, Deno, or Node 22 and later. The roadmap to 0.1.0
+//! lists the work in order.
 //!
 //! ## Design
 //!
