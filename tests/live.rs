@@ -1080,3 +1080,44 @@ async fn reports_each_filter_the_server_refuses_and_stays_subscribed() {
     );
     client.disconnect().await;
 }
+
+#[tokio::test]
+#[ignore = "needs supabase start"]
+async fn fails_a_subscribed_channel_the_server_shuts_down_for_a_refused_token() {
+    let client = client(ANON_KEY);
+    let channel = client.channel("token-refused-while-joined");
+    timeout(WAIT, channel.subscribe()).await.unwrap().unwrap();
+    let mut statuses = channel.status_changes();
+    let mut seen = Vec::new();
+    let failed = timeout(READY_WAIT, async {
+        // The stream starts with the current status.
+        seen.extend(statuses.next().await);
+        client.set_auth(Some("not-a-jwt".to_owned())).await;
+        while let Some(status) = statuses.next().await {
+            if let RealtimeChannelStatus::Failed(error) = status {
+                return Some(error);
+            }
+            seen.push(status);
+        }
+        None
+    })
+    .await;
+    let kind = failed
+        .as_ref()
+        .ok()
+        .and_then(Option::as_ref)
+        .map(|error| error.kind());
+    // The stream ends once the client drops the channel.
+    let ended = timeout(WAIT, statuses.next()).await;
+    assert_eq!(
+        (kind, ended, channel.status()),
+        (
+            Some(ErrorKind::ChannelClosed),
+            Ok(None),
+            RealtimeChannelStatus::Unsubscribed
+        ),
+        "{:?}",
+        (failed, seen)
+    );
+    client.disconnect().await;
+}
