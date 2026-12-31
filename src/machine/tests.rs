@@ -20,6 +20,7 @@ mod connection;
 mod heartbeat;
 mod logs;
 mod postgres;
+mod presence;
 mod push;
 mod reconnect;
 mod remove;

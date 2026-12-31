@@ -2289,3 +2289,21 @@ async fn subscribes_a_channel_that_waits_the_longest_for_its_postgres_changes() 
         "{join}"
     );
 }
+
+#[tokio::test]
+async fn sends_the_presence_key_and_flag_in_the_join() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel_with(
+        "room:lobby",
+        RealtimeChannelConfiguration::new()
+            .presence_key("u1")
+            .presence_enabled(true),
+    );
+    let join = join_of(&server, &channel).await;
+    assert_eq!(
+        join[4]["config"]["presence"],
+        json!({"key": "u1", "enabled": true}),
+        "{join}"
+    );
+}

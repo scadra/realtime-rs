@@ -38,7 +38,7 @@ pub(super) fn rejoin_delay(attempt: u32) -> Duration {
 /// encodes `configuration` and the Postgres changes `bindings` in order, and
 /// `access_token` when a token is set, with the `postgres_changes_options`
 /// of a channel that waits for its Postgres changes. The other options of
-/// broadcast and presence come with their issues.
+/// broadcast come with their issues.
 fn join_payload(
     version: &str,
     configuration: &RealtimeChannelConfiguration,
@@ -55,7 +55,7 @@ fn join_payload(
     }
     let mut config = json!({
         "broadcast": broadcast,
-        "presence": {"key": "", "enabled": false},
+        "presence": configuration.presence_join_config(),
         "postgres_changes": bindings
             .iter()
             .map(PostgresChangesOptions::join_config)

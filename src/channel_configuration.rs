@@ -47,6 +47,10 @@ pub struct RealtimeChannelConfiguration {
     pub(crate) replay: Option<BroadcastReplay>,
     pub(crate) waits_for_postgres_changes: bool,
     pub(crate) postgres_changes_timeout: Duration,
+    /// The key of this client's presence entry. `None` lets the server pick
+    /// one.
+    pub(crate) presence_key: Option<String>,
+    pub(crate) presence_enabled: bool,
 }
 
 impl Default for RealtimeChannelConfiguration {
@@ -58,6 +62,8 @@ impl Default for RealtimeChannelConfiguration {
             replay: None,
             waits_for_postgres_changes: false,
             postgres_changes_timeout: DEFAULT_POSTGRES_CHANGES_TIMEOUT,
+            presence_key: None,
+            presence_enabled: false,
         }
     }
 }
@@ -149,6 +155,36 @@ impl RealtimeChannelConfiguration {
     pub fn postgres_changes_timeout(mut self, timeout: Duration) -> Self {
         self.postgres_changes_timeout = timeout;
         self
+    }
+
+    /// Sets the key of this client's presence entry, as supabase-swift's
+    /// `Presence.key`. By default the server picks a new key on each join.
+    ///
+    /// Clients that share a key are grouped under it in the presence state,
+    /// one entry per connection.
+    pub fn presence_key(mut self, key: impl Into<String>) -> Self {
+        self.presence_key = Some(key.into());
+        self
+    }
+
+    /// Sets whether the channel asks the server for presence, as
+    /// supabase-swift's `Presence.isEnabled`. Defaults to `false`.
+    ///
+    /// With it on, the server sends the channel the presence state and its
+    /// changes.
+    pub fn presence_enabled(mut self, on: bool) -> Self {
+        self.presence_enabled = on;
+        self
+    }
+
+    /// The `presence` object of a join, as supabase-swift's
+    /// `PresenceJoinConfig`: the key, or `""` for the server to pick one,
+    /// and whether presence is on.
+    pub(crate) fn presence_join_config(&self) -> serde_json::Value {
+        serde_json::json!({
+            "key": self.presence_key.as_deref().unwrap_or_default(),
+            "enabled": self.presence_enabled,
+        })
     }
 
     /// The `postgres_changes_options` object of a join, as supabase-swift's
