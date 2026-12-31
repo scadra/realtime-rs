@@ -75,7 +75,8 @@ impl PresenceChange {
 }
 
 /// The presence sync of one channel, as supabase-swift's
-/// `PresenceTracker`: a `presence_state` replaces the state.
+/// `PresenceTracker`: a `presence_state` replaces the state, and a
+/// `presence_diff` merges into it by key and `phx_ref`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PresenceTracker {
     state: PresenceState,
@@ -97,6 +98,77 @@ impl PresenceTracker {
             .cloned()
             .collect();
         change(&before, &self.state.entries, &keys)
+    }
+
+    /// Merges the `presence_diff` payload `raw` into the state, and returns
+    /// the entries it adds and removes.
+    pub(crate) fn apply_diff(&mut self, raw: &Map<String, Value>) -> PresenceChange {
+        let diff = Diff::decode(raw);
+        let keys = diff.keys();
+        // Only the keys the diff names can change, so only they are kept.
+        let before = keys
+            .iter()
+            .filter_map(|key| Some((key.clone(), self.state.entries.get(key)?.clone())))
+            .collect();
+        self.merge(diff);
+        change(&before, &self.state.entries, &keys)
+    }
+
+    /// Merges `diff` into the state, as supabase-swift's
+    /// `PresenceTracker.merge`. A join replaces the entry of the same ref,
+    /// and a leave removes it, keeping the other entries of its key and
+    /// dropping a key left with none.
+    fn merge(&mut self, diff: Diff) {
+        let entries = &mut self.state.entries;
+        for (key, joined) in diff.joins {
+            let kept = entries.entry(key).or_default();
+            kept.retain(|entry| !joined.iter().any(|other| other.ref_ == entry.ref_));
+            kept.extend(joined);
+        }
+        for (key, left) in diff.leaves {
+            if let Some(kept) = entries.get_mut(&key) {
+                kept.retain(|entry| !left.iter().any(|other| other.ref_ == entry.ref_));
+                if kept.is_empty() {
+                    entries.remove(&key);
+                }
+            }
+        }
+    }
+}
+
+/// The entries a `presence_diff` adds and removes, by presence key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Diff {
+    /// The entries that join.
+    joins: BTreeMap<String, Vec<PresenceEntry>>,
+    /// The entries that leave.
+    leaves: BTreeMap<String, Vec<PresenceEntry>>,
+}
+
+impl Diff {
+    /// The diff of the payload `{"joins": ..., "leaves": ...}` `raw`. A side
+    /// that is missing or not an object is empty.
+    fn decode(raw: &Map<String, Value>) -> Self {
+        /// The entries of `raw` under `side`.
+        fn side(raw: &Map<String, Value>, side: &str) -> BTreeMap<String, Vec<PresenceEntry>> {
+            raw.get(side)
+                .and_then(Value::as_object)
+                .map(decode)
+                .unwrap_or_default()
+        }
+        Diff {
+            joins: side(raw, "joins"),
+            leaves: side(raw, "leaves"),
+        }
+    }
+
+    /// The keys the diff names.
+    fn keys(&self) -> BTreeSet<String> {
+        self.joins
+            .keys()
+            .chain(self.leaves.keys())
+            .cloned()
+            .collect()
     }
 }
 
@@ -300,5 +372,145 @@ mod tests {
         tracker.apply_state(&object(json!({"u1": metas(&[("r1", None, "ana")])})));
         let change = tracker.apply_state(&object(json!({"u1": metas(&[("r1", None, "ana")])})));
         assert!(change.is_empty(), "{change:?}");
+    }
+
+    /// The diff `{"joins": joins, "leaves": leaves}`.
+    fn diff(joins: Value, leaves: Value) -> Map<String, Value> {
+        object(json!({"joins": joins, "leaves": leaves}))
+    }
+
+    /// A tracker whose state holds `u1` with `ana`, ref `r1`.
+    fn tracking_ana() -> PresenceTracker {
+        let mut tracker = PresenceTracker::default();
+        tracker.apply_state(&object(json!({"u1": metas(&[("r1", None, "ana")])})));
+        tracker
+    }
+
+    #[test]
+    fn adds_a_joined_entry_to_the_other_entries_of_its_key() {
+        let mut tracker = tracking_ana();
+        let change = tracker.apply_diff(&diff(
+            json!({"u1": metas(&[("r2", None, "ana-phone")])}),
+            json!({}),
+        ));
+        assert_eq!(
+            (
+                refs(tracker.state().entries(), "u1"),
+                refs(&change.joins, "u1"),
+                change.leaves.len(),
+            ),
+            (vec!["r1", "r2"], vec!["r2"], 0)
+        );
+    }
+
+    #[test]
+    fn keeps_the_other_entries_of_a_key_on_a_leave() {
+        let mut tracker = tracking_ana();
+        tracker.apply_diff(&diff(
+            json!({"u1": metas(&[("r2", None, "ana-phone")])}),
+            json!({}),
+        ));
+        let change = tracker.apply_diff(&diff(
+            json!({}),
+            json!({"u1": metas(&[("r1", None, "ana")])}),
+        ));
+        assert_eq!(
+            (
+                refs(tracker.state().entries(), "u1"),
+                refs(&change.leaves, "u1"),
+                change.joins.len(),
+            ),
+            (vec!["r2"], vec!["r1"], 0)
+        );
+    }
+
+    #[test]
+    fn drops_a_key_whose_last_entry_leaves() {
+        let mut tracker = tracking_ana();
+        tracker.apply_diff(&diff(
+            json!({}),
+            json!({"u1": metas(&[("r1", None, "ana")])}),
+        ));
+        let entries = tracker.state().entries();
+        assert!(entries.is_empty(), "{entries:?}");
+    }
+
+    #[test]
+    fn carries_the_previous_ref_of_an_update() {
+        let mut tracker = tracking_ana();
+        let change = tracker.apply_diff(&diff(
+            json!({"u1": metas(&[("r2", Some("r1"), "ana!")])}),
+            json!({"u1": metas(&[("r1", None, "ana")])}),
+        ));
+        let entries = tracker.state().entries();
+        assert_eq!(
+            (
+                refs(entries, "u1"),
+                change.joins["u1"][0].previous_ref(),
+                refs(&change.leaves, "u1"),
+                entries["u1"][0].payload(),
+            ),
+            (
+                vec!["r2"],
+                Some("r1"),
+                vec!["r1"],
+                &object(json!({"name": "ana!"})),
+            )
+        );
+    }
+
+    #[test]
+    fn reports_only_the_entries_that_really_changed() {
+        let mut tracker = tracking_ana();
+        let change = tracker.apply_diff(&diff(
+            json!({"u1": metas(&[("r1", None, "ana")])}),
+            json!({
+                "u1": metas(&[("r9", None, "ghost")]),
+                "u2": metas(&[("r8", None, "ghost")]),
+            }),
+        ));
+        assert_eq!(
+            (change.is_empty(), refs(tracker.state().entries(), "u1")),
+            (true, vec!["r1"]),
+            "{change:?}"
+        );
+    }
+
+    #[test]
+    fn replaces_the_payload_of_a_join_of_the_same_ref() {
+        let mut tracker = tracking_ana();
+        tracker.apply_diff(&diff(
+            json!({"u1": metas(&[("r1", None, "ana!")])}),
+            json!({}),
+        ));
+        let entries = &tracker.state().entries()["u1"];
+        assert_eq!(
+            (entries.len(), entries[0].payload()),
+            (1, &object(json!({"name": "ana!"})))
+        );
+    }
+
+    #[test]
+    fn reports_the_tracked_payload_of_a_leave() {
+        let mut tracker = tracking_ana();
+        let change = tracker.apply_diff(&diff(
+            json!({}),
+            json!({"u1": {"metas": [{"phx_ref": "r1"}]}}),
+        ));
+        assert_eq!(
+            change.leaves["u1"][0].payload(),
+            &object(json!({"name": "ana"}))
+        );
+    }
+
+    #[test]
+    fn reads_joins_and_leaves_that_are_not_objects_as_empty() {
+        let mut tracker = tracking_ana();
+        let change = tracker.apply_diff(&diff(json!("junk"), json!(["u1"])));
+        assert_eq!(
+            (change.is_empty(), refs(tracker.state().entries(), "u1")),
+            (true, vec!["r1"]),
+            "{change:?}"
+        );
     }
 }

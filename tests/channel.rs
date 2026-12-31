@@ -2378,3 +2378,67 @@ async fn reads_an_empty_presence_state_on_a_removed_channel() {
     let state = channel.presence_state();
     assert!(state.entries().is_empty(), "{state:?}");
 }
+
+/// Sends the server's `presence_diff` with `joins` and `leaves` to
+/// `room:lobby`, without a `join_ref`, as the server fastlanes it.
+async fn presence_diff(socket: &mut ServerSocket, joins: Value, leaves: Value) {
+    let message = json!([
+        null,
+        null,
+        "realtime:room:lobby",
+        "presence_diff",
+        {"joins": joins, "leaves": leaves}
+    ]);
+    socket
+        .send(Message::text(message.to_string()))
+        .await
+        .unwrap();
+}
+
+/// Waits until the presence state of `channel` holds the keys `keys`, and
+/// returns it.
+async fn presence_keys(
+    channel: &supabase_realtime::RealtimeChannel,
+    keys: &[&str],
+) -> supabase_realtime::PresenceState {
+    timeout(WAIT, async {
+        loop {
+            let state = channel.presence_state();
+            if state.entries().keys().eq(keys.iter().copied()) {
+                return state;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn merges_the_presence_diffs_the_server_sends() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let (channel, mut socket) = subscribed_with_alice(&server, &client).await;
+    presence_diff(
+        &mut socket,
+        json!({"bob": {"metas": [{"phx_ref": "r2", "name": "bob"}]}}),
+        json!({}),
+    )
+    .await;
+    let joined = presence_keys(&channel, &["alice", "bob"]).await;
+    presence_diff(
+        &mut socket,
+        json!({}),
+        json!({"alice": {"metas": [{"phx_ref": "r1"}]}}),
+    )
+    .await;
+    let left = presence_keys(&channel, &["bob"]).await;
+    assert_eq!(
+        (
+            joined.entries()["bob"][0].ref_(),
+            left.entries()["bob"][0].payload().get("name"),
+        ),
+        ("r2", Some(&json!("bob"))),
+        "{left:?}"
+    );
+}

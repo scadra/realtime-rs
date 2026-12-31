@@ -1,5 +1,5 @@
 //! The presence of a channel: the key and the flag its join sends, and the
-//! presence state the server sends it.
+//! presence state and diffs the server sends it.
 
 use super::*;
 use crate::{PresenceEntry, PresenceState, machine::Delivery};
@@ -187,6 +187,67 @@ fn delivers_nothing_for_a_presence_state_with_only_malformed_metas() {
         harness.handle(presence_state(
             json!({"alice": {"metas": [{"name": "no ref"}]}})
         )),
+        []
+    );
+}
+
+/// The `presence_diff` with `joins` and `leaves`, without a `join_ref`.
+fn presence_diff(joins: Value, leaves: Value) -> Event {
+    server_message(
+        None,
+        None,
+        "presence_diff",
+        json!({"joins": joins, "leaves": leaves}),
+    )
+}
+
+#[test]
+fn delivers_the_state_a_presence_diff_join_merges_into() {
+    let mut harness = subscribed_with_presence(SocketId(1));
+    harness.handle(presence_state(alice_state()));
+    assert_eq!(
+        harness.handle(presence_diff(bob_state(), json!({}))),
+        [delivered_state(vec![
+            ("alice", vec![entry("r1", "alice")]),
+            ("bob", vec![entry("r2", "bob")]),
+        ])]
+    );
+}
+
+#[test]
+fn delivers_the_state_a_presence_diff_leave_removes_from() {
+    let mut harness = subscribed_with_presence(SocketId(1));
+    harness.handle(presence_state(json!({
+        "alice": {"metas": [
+            {"phx_ref": "r1", "name": "alice"},
+            {"phx_ref": "r3", "name": "alice-phone"},
+        ]},
+    })));
+    assert_eq!(
+        harness.handle(presence_diff(json!({}), alice_state())),
+        [delivered_state(vec![(
+            "alice",
+            vec![entry("r3", "alice-phone")]
+        )])]
+    );
+}
+
+#[test]
+fn delivers_an_empty_state_once_the_last_entry_leaves() {
+    let mut harness = subscribed_with_presence(SocketId(1));
+    harness.handle(presence_state(alice_state()));
+    assert_eq!(
+        harness.handle(presence_diff(json!({}), alice_state())),
+        [delivered_state(Vec::new())]
+    );
+}
+
+#[test]
+fn delivers_nothing_for_a_presence_diff_that_changes_nothing() {
+    let mut harness = subscribed_with_presence(SocketId(1));
+    harness.handle(presence_state(alice_state()));
+    assert_eq!(
+        harness.handle(presence_diff(alice_state(), bob_state())),
         []
     );
 }
