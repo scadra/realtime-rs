@@ -47,8 +47,13 @@ pub enum ErrorKind {
     /// a token, so nothing was sent. [`std::error::Error::source`] is the
     /// callback's error.
     AccessToken,
-    /// The server closed the channel (`phx_close`) while it was subscribing,
-    /// or while a broadcast waited for its acknowledgement.
+    /// The server closed the channel (`phx_close`) without a reason while it
+    /// was subscribing, or while a broadcast waited for its
+    /// acknowledgement. A subscribed channel that the server closes this way
+    /// ends
+    /// [`RealtimeChannelStatus::Unsubscribed`](crate::RealtimeChannelStatus::Unsubscribed).
+    /// A close that follows the server's reason is
+    /// [`ErrorKind::ChannelClosed`] instead, except during a leave.
     ChannelClosedByServer,
     /// The server reported an error on the channel (`phx_error`).
     ChannelError,
