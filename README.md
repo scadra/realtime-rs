@@ -15,7 +15,10 @@ changes over a WebSocket, on native targets and on `wasm32-unknown-unknown`.
 > later asks the server to replay. A channel also receives the inserts, updates
 > and deletes of Postgres rows, of a table or only of the rows a filter matches,
 > typed or a string, with several conditions joined by `and`, and decodes a row
-> as a type; presence comes next.
+> as a type. Its event stream reports when the server has set up those
+> changes, or could not, and a channel can wait for them in its join, for a
+> time it sets. A channel the server shuts down fails with the server's
+> reason. Presence comes next.
 > Do not use it in production.
 
 ## Example
