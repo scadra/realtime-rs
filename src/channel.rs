@@ -177,6 +177,21 @@ impl RealtimeChannel {
     /// publication, and only the rows the token may read under row level
     /// security.
     ///
+    /// The server sets up the changes after the join, so a change made right
+    /// after [`RealtimeChannel::subscribe`] returns can be missed:
+    /// [`RealtimeChannel::events`] reports
+    /// [`RealtimeChannelEvent::PostgresChangesReady`] once they are live, or
+    /// [`RealtimeChannelEvent::PostgresChangesFailed`] when the server could
+    /// not set them up, and
+    /// [`RealtimeChannelConfiguration::waits_for_postgres_changes`] makes
+    /// `subscribe` wait for them.
+    ///
+    /// Under row level security the server checks an insert or an update by
+    /// reading the row again by its primary key when it reads the change, so
+    /// a row deleted by then hides its insert and its update. A delete is not
+    /// checked against row level security, and its old record holds only the
+    /// primary key.
+    ///
     /// # Example
     ///
     /// ```
