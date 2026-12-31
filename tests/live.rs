@@ -959,3 +959,75 @@ async fn streams_an_insert_made_right_after_a_subscribe_that_waits_for_the_chang
     assert_eq!(row, Some(id.as_str()), "{change:?}");
     client.disconnect().await;
 }
+
+/// The reason of the server's report on `events` that it could not set up
+/// the Postgres changes of the channel, within [`READY_WAIT`]. Panics with
+/// the events that came instead.
+async fn refusal(events: &mut ChannelEvents) -> String {
+    let mut seen = Vec::new();
+    let refused = timeout(READY_WAIT, async {
+        while let Some(event) = events.next().await {
+            if let RealtimeChannelEvent::PostgresChangesFailed(reason) = event {
+                return Some(reason);
+            }
+            seen.push(event);
+        }
+        None
+    })
+    .await;
+    match refused {
+        Ok(Some(reason)) => reason,
+        _ => panic!("no refusal came: {refused:?} after {seen:?}"),
+    }
+}
+
+/// The inserts on `public.no_such_table`, a table the stack does not have.
+fn missing_table_inserts() -> PostgresChangesOptions {
+    PostgresChangesOptions::new()
+        .event(PostgresChangeEvent::Insert)
+        .table("no_such_table")
+}
+
+#[tokio::test]
+#[ignore = "needs supabase start"]
+async fn reports_a_binding_on_a_missing_table_the_server_refuses_and_stays_subscribed() {
+    let client = client(ANON_KEY);
+    let channel = client.channel("postgres-refused-binding");
+    let _missing = channel.postgres_changes(missing_table_inserts());
+    let mut events = channel.events();
+    timeout(WAIT, channel.subscribe()).await.unwrap().unwrap();
+    let reason = refusal(&mut events).await;
+    assert_eq!(
+        (reason.contains("no_such_table"), channel.status()),
+        (true, RealtimeChannelStatus::Subscribed),
+        "{reason}"
+    );
+    client.disconnect().await;
+}
+
+#[tokio::test]
+#[ignore = "needs supabase start"]
+async fn fails_a_subscribe_that_waits_for_a_binding_on_a_missing_table() {
+    let client = client(ANON_KEY);
+    let channel = client.channel_with(
+        "postgres-refused-binding-wait",
+        RealtimeChannelConfiguration::new()
+            .waits_for_postgres_changes(true)
+            .postgres_changes_timeout(Duration::from_secs(2)),
+    );
+    let _missing = channel.postgres_changes(missing_table_inserts());
+    let subscribed = timeout(WAITING_SUBSCRIBE, channel.subscribe()).await;
+    let Ok(Err(error)) = subscribed else {
+        panic!("the subscribe did not fail: {subscribed:?}");
+    };
+    assert_eq!(
+        (
+            error.message().contains("no_such_table"),
+            matches!(channel.status(), RealtimeChannelStatus::Failed(_))
+        ),
+        (true, true),
+        "{error:?} {:?}",
+        channel.status()
+    );
+    client.disconnect().await;
+}
