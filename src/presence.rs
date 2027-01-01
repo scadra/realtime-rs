@@ -3,7 +3,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
+
+use crate::{RealtimeError, Result};
 
 /// One tracked client under a presence key, as supabase-swift's
 /// `PresenceEntry`.
@@ -37,6 +40,21 @@ impl PresenceEntry {
     pub fn payload(&self) -> &Map<String, Value> {
         &self.payload
     }
+
+    /// Decodes the payload as `T`, as supabase-swift's
+    /// `PresenceEntry.decode`.
+    ///
+    /// Fails with [`ErrorKind::Decoding`](crate::ErrorKind::Decoding) when
+    /// the payload does not decode as `T`; the `serde_json` error is its
+    /// source.
+    pub fn decode<T>(&self) -> Result<T>
+    where
+        T: DeserializeOwned,
+    {
+        T::deserialize(&self.payload).map_err(|error| {
+            RealtimeError::presence_decoding(std::any::type_name::<T>()).with_source(error)
+        })
+    }
 }
 
 /// The clients present on a channel, by presence key, as supabase-swift's
@@ -52,6 +70,77 @@ impl PresenceState {
     /// entries is a client on several devices or tabs.
     pub fn entries(&self) -> &BTreeMap<String, Vec<PresenceEntry>> {
         &self.entries
+    }
+
+    /// Decodes the payload of every entry as `T`, by presence key, as
+    /// supabase-swift's `PresenceState.decode` with its default
+    /// `ignoringUndecodable`. An entry that does not decode as `T` is
+    /// skipped, and so is a key left with no entry, so clients that track
+    /// other payloads, or none, do not fail the call.
+    /// [`PresenceState::try_decode`] fails instead.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # async fn run() -> supabase_realtime::Result<()> {
+    /// use serde::Deserialize;
+    /// use supabase_realtime::RealtimeClient;
+    ///
+    /// #[derive(Deserialize)]
+    /// struct User {
+    ///     name: String,
+    /// }
+    ///
+    /// let client = RealtimeClient::new("https://abc.supabase.co/realtime/v1", "anon-key")?;
+    /// let channel = client.channel("room:lobby");
+    /// let mut states = channel.presence_states();
+    /// channel.subscribe().await?;
+    /// while let Some(state) = states.next().await {
+    ///     for (key, users) in state.decode::<User>() {
+    ///         let names: Vec<_> = users.iter().map(|user| user.name.as_str()).collect();
+    ///         println!("{key}: {names:?}");
+    ///     }
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn decode<T>(&self) -> BTreeMap<String, Vec<T>>
+    where
+        T: DeserializeOwned,
+    {
+        self.entries
+            .iter()
+            .filter_map(|(key, entries)| {
+                let values: Vec<T> = entries
+                    .iter()
+                    .filter_map(|entry| entry.decode().ok())
+                    .collect();
+                (!values.is_empty()).then(|| (key.clone(), values))
+            })
+            .collect()
+    }
+
+    /// Decodes the payload of every entry as `T`, by presence key, as
+    /// supabase-swift's `PresenceState.decode` with `ignoringUndecodable`
+    /// off.
+    ///
+    /// Fails with [`ErrorKind::Decoding`](crate::ErrorKind::Decoding) at the
+    /// first entry that does not decode as `T`, as
+    /// [`PresenceEntry::decode`] does.
+    pub fn try_decode<T>(&self) -> Result<BTreeMap<String, Vec<T>>>
+    where
+        T: DeserializeOwned,
+    {
+        self.entries
+            .iter()
+            .map(|(key, entries)| {
+                let values = entries
+                    .iter()
+                    .map(PresenceEntry::decode)
+                    .collect::<Result<Vec<T>>>()?;
+                Ok((key.clone(), values))
+            })
+            .collect()
     }
 }
 
@@ -712,5 +801,125 @@ mod tests {
             ),
             (vec!["r1", "r2"], true, None, vec!["r1"], vec!["u1", "u2"])
         );
+    }
+
+    /// A user, as a presence payload.
+    #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
+    struct User {
+        name: String,
+    }
+
+    /// The entry with ref `ref_` and the payload `payload`.
+    fn entry(ref_: &str, payload: Value) -> PresenceEntry {
+        PresenceEntry {
+            ref_: ref_.to_owned(),
+            previous_ref: None,
+            payload: object(payload),
+        }
+    }
+
+    /// The state that holds `entries`, by key.
+    fn state(entries: Vec<(&str, Vec<PresenceEntry>)>) -> super::PresenceState {
+        super::PresenceState {
+            entries: entries
+                .into_iter()
+                .map(|(key, entries)| (key.to_owned(), entries))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn decodes_the_payload_of_an_entry() {
+        let user: User = entry("r1", json!({"name": "ana"})).decode().unwrap();
+        assert_eq!(
+            user,
+            User {
+                name: "ana".to_owned()
+            }
+        );
+    }
+
+    #[test]
+    fn fails_with_the_type_a_payload_did_not_decode_as() {
+        let error = entry("r1", json!({"name": 1}))
+            .decode::<User>()
+            .unwrap_err();
+        assert_eq!(
+            (
+                error.kind(),
+                error.message(),
+                std::error::Error::source(&error).is_some()
+            ),
+            (
+                crate::ErrorKind::Decoding,
+                // The text of `type_name` may change between compilers.
+                format!(
+                    "presence payload did not decode as {}",
+                    std::any::type_name::<User>()
+                )
+                .as_str(),
+                true
+            ),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn skips_the_undecodable_entries_and_the_emptied_keys_of_a_state() {
+        let state = state(vec![
+            (
+                "u1",
+                vec![entry("r1", json!({"name": "ana"})), entry("r2", json!({}))],
+            ),
+            ("u2", vec![entry("r3", json!({"age": 3}))]),
+        ]);
+        let users = state.decode::<User>();
+        assert_eq!(
+            users,
+            [(
+                "u1".to_owned(),
+                vec![User {
+                    name: "ana".to_owned()
+                }]
+            )]
+            .into()
+        );
+    }
+
+    #[test]
+    fn decodes_every_entry_of_a_state_when_asked_to_fail() {
+        let state = state(vec![
+            ("u1", vec![entry("r1", json!({"name": "ana"}))]),
+            ("u2", vec![entry("r2", json!({"name": "bo"}))]),
+        ]);
+        let users = state.try_decode::<User>().unwrap();
+        assert_eq!(
+            users,
+            [
+                (
+                    "u1".to_owned(),
+                    vec![User {
+                        name: "ana".to_owned()
+                    }]
+                ),
+                (
+                    "u2".to_owned(),
+                    vec![User {
+                        name: "bo".to_owned()
+                    }]
+                ),
+            ]
+            .into()
+        );
+    }
+
+    #[test]
+    fn fails_to_decode_a_state_with_an_undecodable_entry_when_asked() {
+        let state = state(vec![(
+            "u1",
+            vec![entry("r1", json!({"name": "ana"})), entry("r2", json!({}))],
+        )]);
+        let error = state.try_decode::<User>().unwrap_err();
+        assert_eq!(error.kind(), crate::ErrorKind::Decoding, "{error:?}");
     }
 }

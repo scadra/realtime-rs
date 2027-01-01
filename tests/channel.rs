@@ -2826,3 +2826,27 @@ async fn accepts_a_late_presence_stream_on_a_channel_with_presence_enabled() {
     let state = timeout(WAIT, late.next()).await.unwrap().unwrap();
     assert_eq!(keys(&state), ["u1"]);
 }
+
+#[tokio::test]
+async fn decodes_the_presence_payloads_the_server_sends() {
+    /// A presence payload.
+    #[derive(Debug, PartialEq, serde::Deserialize)]
+    struct Named {
+        name: String,
+    }
+
+    let server = Server::start().await;
+    let client = client(&server);
+    let (channel, _socket) = subscribed_with_alice(&server, &client).await;
+    let decoded = channel.presence_state().decode::<Named>();
+    assert_eq!(
+        decoded,
+        [(
+            "alice".to_owned(),
+            vec![Named {
+                name: "alice".to_owned()
+            }]
+        )]
+        .into()
+    );
+}
