@@ -167,13 +167,18 @@ impl RealtimeChannelConfiguration {
         self
     }
 
-    /// Sets whether the channel asks the server for presence, as
+    /// Sets whether the channel asks the server for presence even when no
+    /// presence stream is open at
+    /// [`RealtimeChannel::subscribe`](crate::RealtimeChannel::subscribe), as
     /// supabase-swift's `Presence.isEnabled`. Defaults to `false`.
     ///
-    /// With it on, the server sends the channel the presence state and its
-    /// changes, which
+    /// With presence on, the server sends the channel the presence state
+    /// and its changes, which
     /// [`RealtimeChannel::presence_state`](crate::RealtimeChannel::presence_state)
-    /// reads.
+    /// reads. Set it when the app opens
+    /// [`RealtimeChannel::presence_changes`](crate::RealtimeChannel::presence_changes)
+    /// only after the channel subscribes, or reads the state with no stream
+    /// open.
     pub fn presence_enabled(mut self, on: bool) -> Self {
         self.presence_enabled = on;
         self
@@ -181,11 +186,11 @@ impl RealtimeChannelConfiguration {
 
     /// The `presence` object of a join, as supabase-swift's
     /// `PresenceJoinConfig`: the key, or `""` for the server to pick one,
-    /// and whether presence is on.
-    pub(crate) fn presence_join_config(&self) -> serde_json::Value {
+    /// and whether presence is `enabled`.
+    pub(crate) fn presence_join_config(&self, enabled: bool) -> serde_json::Value {
         serde_json::json!({
             "key": self.presence_key.as_deref().unwrap_or_default(),
-            "enabled": self.presence_enabled,
+            "enabled": enabled,
         })
     }
 

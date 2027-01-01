@@ -18,9 +18,9 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::{
     BroadcastMessage, ErrorKind, HeartbeatEvent, PostgresChange, PostgresChangesOptions,
-    PresenceState, RealtimeChannel, RealtimeChannelConfiguration, RealtimeChannelEvent,
-    RealtimeChannelStatus, RealtimeClientStatus, RealtimeError, RealtimeServerLogLevel, Result,
-    WebSocketTransport, endpoint,
+    PresenceChange, PresenceState, RealtimeChannel, RealtimeChannelConfiguration,
+    RealtimeChannelEvent, RealtimeChannelStatus, RealtimeClientStatus, RealtimeError,
+    RealtimeServerLogLevel, Result, WebSocketTransport, endpoint,
     http::Http,
     machine::{AccessToken, ChannelId, Delivery, Options, Outcome, WaiterId},
     shell::{self, Input, Shared, Shell},
@@ -130,8 +130,8 @@ pub(crate) struct Registry {
 
 /// A live channel, the subscribers of its status, those of its broadcasts
 /// with the event each one listens to, those of its Postgres changes with
-/// their options, in the order they were opened, those of its events, and
-/// its presence state.
+/// their options, in the order they were opened, those of its events, its
+/// presence state, and the subscribers of its presence changes.
 struct Registered {
     channel: RealtimeChannel,
     subscribers: Vec<mpsc::UnboundedSender<RealtimeChannelStatus>>,
@@ -142,6 +142,7 @@ struct Registered {
     )>,
     events: Vec<mpsc::UnboundedSender<RealtimeChannelEvent>>,
     presence: watch::Sender<PresenceState>,
+    presence_changes: Vec<mpsc::UnboundedSender<PresenceChange>>,
 }
 
 impl Registry {
@@ -230,6 +231,42 @@ impl Registry {
         }
     }
 
+    /// Adds `subscriber` to the presence changes of `channel`. A spent
+    /// channel drops it, which ends its stream.
+    pub(crate) fn listen_presence(
+        &mut self,
+        channel: &RealtimeChannel,
+        subscriber: mpsc::UnboundedSender<PresenceChange>,
+    ) {
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.channel.is(channel))
+        {
+            // A stream whose consumer is gone leaves here too, so a quiet
+            // channel does not keep them.
+            entry
+                .presence_changes
+                .retain(|subscriber| !subscriber.is_closed());
+            entry.presence_changes.push(subscriber);
+        }
+    }
+
+    /// Whether a presence stream of `channel` is open, which turns presence
+    /// on for the joins of its next subscription, as supabase-swift's
+    /// `joinSnapshot`.
+    pub(crate) fn presence_requested(&self, channel: &RealtimeChannel) -> bool {
+        self.entries
+            .iter()
+            .find(|entry| entry.channel.is(channel))
+            .is_some_and(|entry| {
+                entry
+                    .presence_changes
+                    .iter()
+                    .any(|subscriber| !subscriber.is_closed())
+            })
+    }
+
     /// The options of the open Postgres changes streams of `channel`, in
     /// the order they were opened, which its join sends, as
     /// supabase-swift's `joinSnapshot`. A stream whose consumer is gone
@@ -289,8 +326,13 @@ impl Registry {
             Delivery::Event(event) => entry
                 .events
                 .retain(|subscriber| subscriber.send(event.clone()).is_ok()),
-            Delivery::Presence(state) => {
+            // The state goes first, so a consumer that sees the change can
+            // read the state it produced.
+            Delivery::Presence { change, state } => {
                 entry.presence.send_replace(state);
+                entry
+                    .presence_changes
+                    .retain(|subscriber| subscriber.send(change.clone()).is_ok());
             }
         }
     }
@@ -487,6 +529,7 @@ impl RealtimeClient {
             postgres: Vec::new(),
             events: Vec::new(),
             presence: watch::Sender::new(PresenceState::default()),
+            presence_changes: Vec::new(),
         });
         let _ = self.inner.inbox.send(Input::ChannelCreated(id));
         channel
@@ -1035,6 +1078,7 @@ mod tests {
             postgres: Vec::new(),
             events: Vec::new(),
             presence: watch::Sender::new(PresenceState::default()),
+            presence_changes: Vec::new(),
         });
         (registry, channel)
     }
@@ -1172,5 +1216,41 @@ mod tests {
         registry.listen_postgres(&channel, todo_inserts().table("users"), kept);
         registry.deliver(ChannelId(1), todo_insert());
         assert_eq!(registry.entries[0].postgres.len(), 1);
+    }
+
+    #[test]
+    fn requests_presence_while_a_presence_stream_is_open() {
+        let (mut registry, channel) = registry_with_a_channel();
+        let (subscriber, _changes) = mpsc::unbounded_channel();
+        registry.listen_presence(&channel, subscriber);
+        assert!(registry.presence_requested(&channel));
+    }
+
+    #[test]
+    fn requests_no_presence_once_the_presence_stream_is_dropped() {
+        let (mut registry, channel) = registry_with_a_channel();
+        let (subscriber, changes) = mpsc::unbounded_channel();
+        registry.listen_presence(&channel, subscriber);
+        drop(changes);
+        assert!(!registry.presence_requested(&channel));
+    }
+
+    #[test]
+    fn forgets_a_dropped_presence_stream_once_another_is_asked() {
+        let (mut registry, channel) = registry_with_a_channel();
+        let (dropped, _) = mpsc::unbounded_channel();
+        registry.listen_presence(&channel, dropped);
+        let (kept, _changes) = mpsc::unbounded_channel();
+        registry.listen_presence(&channel, kept);
+        assert_eq!(registry.entries[0].presence_changes.len(), 1);
+    }
+
+    #[test]
+    fn requests_no_presence_for_a_spent_channel() {
+        let (mut registry, channel) = registry_with_a_channel();
+        let (subscriber, _changes) = mpsc::unbounded_channel();
+        registry.listen_presence(&channel, subscriber);
+        registry.finish(ChannelId(1));
+        assert!(!registry.presence_requested(&channel));
     }
 }

@@ -81,8 +81,8 @@ mod transport;
 pub use broadcast::{BroadcastEvent, BroadcastMessage, BroadcastPayload, TypedBroadcastMessage};
 pub use broadcast_options::BroadcastOptions;
 pub use channel::{
-    Broadcasts, ChannelEvents, ChannelStatusChanges, PostgresChanges, RealtimeChannel,
-    TypedBroadcasts,
+    Broadcasts, ChannelEvents, ChannelStatusChanges, PostgresChanges, PresenceChanges,
+    RealtimeChannel, TypedBroadcasts,
 };
 pub use channel_configuration::{BroadcastReplay, RealtimeChannelConfiguration};
 pub use channel_event::RealtimeChannelEvent;
@@ -98,7 +98,7 @@ pub use postgres_change::{
 pub use postgres_filter::{
     RealtimePostgresFilter, RealtimePostgresFilterValue, RealtimePostgresIsValue,
 };
-pub use presence::{PresenceEntry, PresenceState};
+pub use presence::{PresenceChange, PresenceEntry, PresenceState};
 /// The `serde` version of the `DeserializeOwned` bound of
 /// [`BroadcastMessage::decode`].
 ///

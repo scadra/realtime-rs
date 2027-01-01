@@ -111,11 +111,11 @@ impl Machine {
     }
 
     /// Applies the `presence_state` or `presence_diff` `message` to
-    /// `channel`, and delivers the new state unless the sync changed
-    /// nothing, as supabase-swift's `receivePresence`. A diff before the
-    /// join's first state waits for it, unless the join has no presence:
-    /// then it is dropped, where supabase-swift keeps it without bound.
-    /// Presence for a join that is not the current one is dropped.
+    /// `channel`, and delivers the change with the new state unless it
+    /// changed nothing, as supabase-swift's `receivePresence`. A diff
+    /// before the join's first state waits for it, unless the join has no
+    /// presence: then it is dropped, where supabase-swift keeps it without
+    /// bound. Presence for a join that is not the current one is dropped.
     fn receive_presence(&mut self, message: &Message, channel: ChannelId) -> Vec<Effect> {
         let Some(record) = self.channels.get_mut(&channel) else {
             return Vec::new();
@@ -135,7 +135,7 @@ impl Machine {
         }
         let change = if message.event == "presence_state" {
             Some(record.presence.apply_state(&message.payload))
-        } else if record.presence.has_state() || record.configuration.presence_enabled {
+        } else if record.presence.has_state() || record.joins_with_presence() {
             record.presence.apply_diff(&message.payload)
         } else {
             // A public channel gets the diffs of its members even when its
@@ -148,12 +148,15 @@ impl Machine {
             return Vec::new();
         };
         // A diff that waits for the join's first state changes nothing yet.
-        if change.is_none_or(|change| change.is_empty()) {
+        let Some(change) = change.filter(|change| !change.is_empty()) else {
             return Vec::new();
-        }
+        };
         vec![Effect::Deliver(
             channel,
-            Delivery::Presence(record.presence.state().clone()),
+            Delivery::Presence {
+                change,
+                state: record.presence.state().clone(),
+            },
         )]
     }
 

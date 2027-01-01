@@ -32,6 +32,7 @@ fn subscribe_with(waiter: WaiterId, bindings: Vec<PostgresChangesOptions>) -> Ev
         topic: TOPIC.to_owned(),
         configuration: RealtimeChannelConfiguration::default(),
         bindings,
+        presence: false,
         waiter,
     }
 }
@@ -895,6 +896,7 @@ fn subscribe_configured(
         topic: TOPIC.to_owned(),
         configuration,
         bindings,
+        presence: false,
         waiter,
     }
 }

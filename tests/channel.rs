@@ -2490,3 +2490,125 @@ async fn ignores_a_presence_diff_for_a_stale_join() {
     let state = presence_keys(&channel, &["alice", "carol"]).await;
     assert!(!state.entries().contains_key("bob"), "{state:?}");
 }
+
+#[tokio::test]
+async fn turns_presence_on_in_the_join_for_an_open_presence_stream() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let _changes = channel.presence_changes();
+    let join = join_of(&server, &channel).await;
+    assert_eq!(
+        join[4]["config"]["presence"],
+        json!({"key": "", "enabled": true}),
+        "{join}"
+    );
+}
+
+#[tokio::test]
+async fn leaves_presence_off_in_the_join_once_the_presence_stream_is_dropped() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    drop(channel.presence_changes());
+    let join = join_of(&server, &channel).await;
+    assert_eq!(
+        join[4]["config"]["presence"],
+        json!({"key": "", "enabled": false}),
+        "{join}"
+    );
+}
+
+#[tokio::test]
+async fn streams_the_joins_and_leaves_of_each_presence_sync() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let mut changes = channel.presence_changes();
+    let (subscribed, mut socket) = tokio::join!(channel.subscribe(), accept_and_confirm(&server));
+    subscribed.unwrap();
+    presence_state(
+        &mut socket,
+        json!({"u1": {"metas": [{"phx_ref": "r1", "name": "ana"}]}}),
+    )
+    .await;
+    let synced = timeout(WAIT, changes.next()).await.unwrap().unwrap();
+    presence_diff(
+        &mut socket,
+        json!({"u2": {"metas": [{"phx_ref": "r2", "name": "bo"}]}}),
+        json!({}),
+    )
+    .await;
+    let joined = timeout(WAIT, changes.next()).await.unwrap().unwrap();
+    presence_diff(
+        &mut socket,
+        json!({}),
+        json!({"u1": {"metas": [{"phx_ref": "r1"}]}}),
+    )
+    .await;
+    let left = timeout(WAIT, changes.next()).await.unwrap().unwrap();
+    /// The keys and refs of `entries`.
+    fn refs(
+        entries: &std::collections::BTreeMap<String, Vec<supabase_realtime::PresenceEntry>>,
+    ) -> Vec<(&str, &str)> {
+        entries
+            .iter()
+            .flat_map(|(key, entries)| {
+                entries
+                    .iter()
+                    .map(move |entry| (key.as_str(), entry.ref_()))
+            })
+            .collect()
+    }
+    assert_eq!(
+        (
+            (refs(synced.joins()), refs(synced.leaves())),
+            (refs(joined.joins()), refs(joined.leaves())),
+            (refs(left.joins()), refs(left.leaves())),
+            json!(left.leaves()["u1"][0].payload()),
+            channel
+                .presence_state()
+                .entries()
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>(),
+        ),
+        (
+            (vec![("u1", "r1")], vec![]),
+            (vec![("u2", "r2")], vec![]),
+            (vec![], vec![("u1", "r1")]),
+            json!({"name": "ana"}),
+            vec!["u2".to_owned()],
+        )
+    );
+}
+
+#[tokio::test]
+async fn streams_a_presence_change_through_the_stream_trait() {
+    use futures_util::StreamExt;
+
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let mut changes = channel.presence_changes();
+    let (subscribed, mut socket) = tokio::join!(channel.subscribe(), accept_and_confirm(&server));
+    subscribed.unwrap();
+    presence_state(&mut socket, json!({"u1": {"metas": [{"phx_ref": "r1"}]}})).await;
+    let change = timeout(WAIT, StreamExt::next(&mut changes))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(change.joins()["u1"][0].ref_(), "r1", "{change:?}");
+}
+
+#[tokio::test]
+async fn ends_at_once_the_presence_changes_asked_of_a_removed_channel() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    timeout(WAIT, client.remove_channel(&channel))
+        .await
+        .unwrap();
+    let mut changes = channel.presence_changes();
+    assert!(timeout(WAIT, changes.next()).await.unwrap().is_none());
+}

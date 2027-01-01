@@ -56,18 +56,28 @@ impl PresenceState {
 }
 
 /// The entries that joined and left a channel's presence in one sync, as
-/// supabase-swift's `PresenceChange`. An update to a tracked payload shows
-/// up as a join of the new entry, with its previous ref, and a leave of the
-/// old one.
+/// supabase-swift's `PresenceChange`, from
+/// [`RealtimeChannel::presence_changes`](crate::RealtimeChannel::presence_changes).
+///
+/// An update to a tracked payload shows up as a join of the new entry,
+/// with its [`PresenceEntry::previous_ref`] set, and a leave of the old one.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct PresenceChange {
-    /// The entries that joined, by presence key.
-    joins: BTreeMap<String, Vec<PresenceEntry>>,
-    /// The entries that left, by presence key.
-    leaves: BTreeMap<String, Vec<PresenceEntry>>,
+pub struct PresenceChange {
+    pub(crate) joins: BTreeMap<String, Vec<PresenceEntry>>,
+    pub(crate) leaves: BTreeMap<String, Vec<PresenceEntry>>,
 }
 
 impl PresenceChange {
+    /// The entries that joined, by presence key.
+    pub fn joins(&self) -> &BTreeMap<String, Vec<PresenceEntry>> {
+        &self.joins
+    }
+
+    /// The entries that left, by presence key.
+    pub fn leaves(&self) -> &BTreeMap<String, Vec<PresenceEntry>> {
+        &self.leaves
+    }
+
     /// Whether no entry joined or left.
     pub(crate) fn is_empty(&self) -> bool {
         self.joins.is_empty() && self.leaves.is_empty()

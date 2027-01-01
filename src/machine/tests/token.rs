@@ -168,6 +168,7 @@ fn sends_a_new_token_to_each_channel_in_id_order() {
         topic: "room:other".to_owned(),
         configuration: RealtimeChannelConfiguration::default(),
         bindings: Vec::new(),
+        presence: false,
         waiter: WaiterId(3),
     });
     let Value::Object(payload) = json!({"access_token": "t1"}) else {

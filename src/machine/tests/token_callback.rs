@@ -654,6 +654,7 @@ fn ignores_the_presence_of_the_old_join_while_refreshing_the_token() {
         topic: TOPIC.to_owned(),
         configuration: RealtimeChannelConfiguration::new().presence_enabled(true),
         bindings: Vec::new(),
+        presence: false,
         waiter: WaiterId(2),
     });
     harness.handle(fetched("t1", 1));
@@ -673,22 +674,24 @@ fn ignores_the_presence_of_the_old_join_while_refreshing_the_token() {
         &crate::PresenceState::default()
     );
     harness.handle(fetched("t2", 2));
-    let state = crate::PresenceState {
-        entries: [(
-            "alice".to_owned(),
-            vec![crate::PresenceEntry {
-                ref_: "r1".to_owned(),
-                previous_ref: None,
-                payload: serde_json::Map::new(),
-            }],
-        )]
-        .into(),
+    let entries: std::collections::BTreeMap<_, _> = [(
+        "alice".to_owned(),
+        vec![crate::PresenceEntry {
+            ref_: "r1".to_owned(),
+            previous_ref: None,
+            payload: serde_json::Map::new(),
+        }],
+    )]
+    .into();
+    let delivery = crate::machine::Delivery::Presence {
+        change: crate::PresenceChange {
+            joins: entries.clone(),
+            leaves: Default::default(),
+        },
+        state: crate::PresenceState { entries },
     };
     assert_eq!(
         harness.handle(server_message(Some("2"), None, "presence_state", alice)),
-        [Effect::Deliver(
-            CHANNEL,
-            crate::machine::Delivery::Presence(state)
-        )]
+        [Effect::Deliver(CHANNEL, delivery)]
     );
 }

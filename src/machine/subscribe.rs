@@ -35,7 +35,8 @@ pub(super) fn rejoin_delay(attempt: u32) -> Duration {
 }
 
 /// The payload of a `phx_join`, as supabase-swift's `RealtimeJoinConfig`
-/// encodes `configuration` and the Postgres changes `bindings` in order, and
+/// encodes `configuration`, the Postgres changes `bindings` in order and
+/// whether `presence` is on, and
 /// `access_token` when a token is set, with the `postgres_changes_options`
 /// of a channel that waits for its Postgres changes. The other options of
 /// broadcast come with their issues.
@@ -43,6 +44,7 @@ fn join_payload(
     version: &str,
     configuration: &RealtimeChannelConfiguration,
     bindings: &[PostgresChangesOptions],
+    presence: bool,
     access_token: Option<&AccessToken>,
 ) -> Map<String, Value> {
     let mut broadcast = json!({
@@ -55,7 +57,7 @@ fn join_payload(
     }
     let mut config = json!({
         "broadcast": broadcast,
-        "presence": configuration.presence_join_config(),
+        "presence": configuration.presence_join_config(presence),
         "postgres_changes": bindings
             .iter()
             .map(PostgresChangesOptions::join_config)
@@ -79,13 +81,15 @@ impl Machine {
     /// Starts a subscription, or joins the one in flight. A subscribed
     /// channel resumes the caller at once. A channel keeps the
     /// `configuration` of its first subscribe, and the Postgres changes
-    /// `bindings` of its last, for its next joins.
+    /// `bindings` of its last, for its next joins. An open presence stream,
+    /// `presence`, turns presence on for the joins of a new subscription.
     pub(super) fn subscribe(
         &mut self,
         channel: ChannelId,
         topic: &str,
         configuration: RealtimeChannelConfiguration,
         bindings: Vec<PostgresChangesOptions>,
+        presence: bool,
         waiter: WaiterId,
     ) -> Vec<Effect> {
         if !self.registered.contains(&channel) {
@@ -105,6 +109,11 @@ impl Machine {
             .entry(channel)
             .or_insert_with(|| ChannelRecord::new(topic, configuration));
         record.bindings = bindings;
+        // A new subscription: its joins carry the presence flag of this
+        // call, as its rejoins do.
+        if let Phase::Unsubscribed | Phase::Failed(_) | Phase::Leaving { .. } = record.phase {
+            record.presence_requested = presence;
+        }
         effects.extend(match record.phase {
             Phase::Subscribed { .. } => {
                 tracing::debug!("Subscribe no-op for channel '{topic}': already subscribed");
@@ -178,6 +187,7 @@ impl Machine {
             &self.options.version,
             &record.configuration,
             &record.bindings,
+            record.joins_with_presence(),
             self.tokens.token(),
         );
         let extra_join_timeout = record.configuration.extra_join_timeout(&record.bindings);

@@ -25,8 +25,8 @@ use std::{
 use serde_json::{Map, Value};
 
 use crate::{
-    BroadcastMessage, HeartbeatEvent, PostgresChange, PostgresChangesOptions, PresenceState,
-    RealtimeChannelConfiguration, RealtimeChannelEvent, RealtimeChannelStatus,
+    BroadcastMessage, HeartbeatEvent, PostgresChange, PostgresChangesOptions, PresenceChange,
+    PresenceState, RealtimeChannelConfiguration, RealtimeChannelEvent, RealtimeChannelStatus,
     RealtimeClientStatus, RealtimeError,
     postgres_change::ServerPostgresBinding,
     presence::PresenceTracker,
@@ -204,6 +204,9 @@ pub(crate) enum Event {
         /// The options of its open Postgres changes streams, in the order
         /// they were opened, which the join sends.
         bindings: Vec<PostgresChangesOptions>,
+        /// Whether a presence stream is open, which turns presence on for
+        /// the joins of a new subscription.
+        presence: bool,
         /// The caller, which resumes once the join is confirmed or fails.
         waiter: WaiterId,
     },
@@ -335,9 +338,14 @@ pub(crate) enum Delivery {
     /// An event the server reports about the channel, for its event
     /// streams.
     Event(RealtimeChannelEvent),
-    /// The presence state a sync that changed the entries of the channel
-    /// left.
-    Presence(PresenceState),
+    /// A presence sync that changed the entries of the channel, for its
+    /// presence streams.
+    Presence {
+        /// The entries that joined and left.
+        change: PresenceChange,
+        /// The state the sync left.
+        state: PresenceState,
+    },
 }
 
 /// The state of the connection.
@@ -431,6 +439,10 @@ struct ChannelRecord {
     server_changes: Vec<ServerPostgresBinding>,
     /// The presence entries the server sent the channel.
     presence: PresenceTracker,
+    /// Whether a presence stream was open when the subscription started,
+    /// so its joins turn presence on, as supabase-swift's
+    /// `JoinSnapshot.presenceEnabled`.
+    presence_requested: bool,
     phase: Phase,
     /// The ref of the join that timed out while the channel waits to rejoin.
     /// A late `ok` for it still confirms the join.
@@ -469,6 +481,7 @@ impl ChannelRecord {
             joined_bindings: Vec::new(),
             server_changes: Vec::new(),
             presence: PresenceTracker::default(),
+            presence_requested: false,
             phase: Phase::Unsubscribed,
             timed_out_join_ref: None,
             subscribe_waiters: Vec::new(),
@@ -480,6 +493,12 @@ impl ChannelRecord {
             has_refreshed_expired_token: false,
             shutdown_error: None,
         }
+    }
+
+    /// Whether the joins of the subscription ask the server for presence,
+    /// as supabase-swift's `joinsWithPresence`.
+    fn joins_with_presence(&self) -> bool {
+        self.presence_requested || self.configuration.presence_enabled
     }
 
     /// The ref of the join the server can still confirm, or already
@@ -760,8 +779,9 @@ impl Machine {
                 topic,
                 configuration,
                 bindings,
+                presence,
                 waiter,
-            } => self.subscribe(channel, &topic, configuration, bindings, waiter),
+            } => self.subscribe(channel, &topic, configuration, bindings, presence, waiter),
             Event::Unsubscribe { channel, waiter } => self.unsubscribe(channel, waiter),
             Event::BindingsChanged { channel, bindings } => {
                 self.bindings_changed(channel, bindings)

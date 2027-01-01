@@ -171,6 +171,7 @@ fn subscribe(waiter: WaiterId) -> Event {
         topic: TOPIC.to_owned(),
         configuration: RealtimeChannelConfiguration::default(),
         bindings: Vec::new(),
+        presence: false,
         waiter,
     }
 }

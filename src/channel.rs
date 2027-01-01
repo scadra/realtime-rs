@@ -17,8 +17,8 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::{
     BroadcastEvent, BroadcastMessage, BroadcastOptions, PostgresChange, PostgresChangesOptions,
-    PresenceState, RealtimeChannelConfiguration, RealtimeChannelEvent, RealtimeChannelStatus,
-    RealtimeError, Result, TypedBroadcastMessage,
+    PresenceChange, PresenceState, RealtimeChannelConfiguration, RealtimeChannelEvent,
+    RealtimeChannelStatus, RealtimeError, Result, TypedBroadcastMessage,
     broadcast::checked_event,
     client::{Inner, JOIN_TIMEOUT, Registry, wait},
     machine::{ChannelId, Outcome, WaiterId},
@@ -135,6 +135,42 @@ impl RealtimeChannel {
             .upgrade()
             .map(|client| client.registry().presence_state(self))
             .unwrap_or_default()
+    }
+
+    /// The presence changes of the channel from now: the entries each sync
+    /// adds and removes, as supabase-swift's `presenceChanges`. The stream
+    /// keeps every change until it is read. It ends once the channel is
+    /// removed or the client is gone, and at once on a removed channel.
+    ///
+    /// A presence stream open at [`RealtimeChannel::subscribe`] turns
+    /// presence on for the joins of that subscription, and its rejoins. To
+    /// open the stream later, turn presence on with
+    /// [`RealtimeChannelConfiguration::presence_enabled`].
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # async fn run() -> supabase_realtime::Result<()> {
+    /// use supabase_realtime::RealtimeClient;
+    ///
+    /// let client = RealtimeClient::new("https://abc.supabase.co/realtime/v1", "anon-key")?;
+    /// let channel = client.channel("room:lobby");
+    /// let mut changes = channel.presence_changes();
+    /// channel.subscribe().await?;
+    /// while let Some(change) = changes.next().await {
+    ///     for key in change.joins().keys() {
+    ///         println!("{key} joined");
+    ///     }
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn presence_changes(&self) -> PresenceChanges {
+        let (subscriber, changes) = mpsc::unbounded_channel();
+        if let Some(client) = self.inner.client.upgrade() {
+            client.registry().listen_presence(self, subscriber);
+        }
+        PresenceChanges { changes }
     }
 
     /// Every status of the channel from now: the current one first, then
@@ -745,6 +781,7 @@ impl RealtimeChannel {
                 topic: self.inner.topic.clone(),
                 configuration: self.inner.configuration.clone(),
                 bindings: registry.bindings(self),
+                presence: registry.presence_requested(self),
                 waiter,
                 reply,
             })
@@ -849,6 +886,29 @@ impl Stream for ChannelEvents {
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         self.events.poll_recv(cx)
+    }
+}
+
+/// The presence changes of a [`RealtimeChannel`], from
+/// [`RealtimeChannel::presence_changes`].
+#[derive(Debug)]
+pub struct PresenceChanges {
+    changes: mpsc::UnboundedReceiver<PresenceChange>,
+}
+
+impl PresenceChanges {
+    /// The next change, or `None` once the channel is removed or the client
+    /// is gone.
+    pub async fn next(&mut self) -> Option<PresenceChange> {
+        self.changes.recv().await
+    }
+}
+
+impl Stream for PresenceChanges {
+    type Item = PresenceChange;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.changes.poll_recv(cx)
     }
 }
 

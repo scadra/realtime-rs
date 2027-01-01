@@ -2,7 +2,11 @@
 //! presence state and diffs the server sends it.
 
 use super::*;
-use crate::{PostgresChangesOptions, PresenceEntry, PresenceState, machine::Delivery};
+use std::collections::BTreeMap;
+
+use crate::{
+    PostgresChangesOptions, PresenceChange, PresenceEntry, PresenceState, machine::Delivery,
+};
 
 // On wasm32 the tests run in Node and in Chrome under wasm-bindgen-test.
 #[cfg(target_arch = "wasm32")]
@@ -16,6 +20,7 @@ fn subscribe_configured(waiter: WaiterId, configuration: RealtimeChannelConfigur
         topic: TOPIC.to_owned(),
         configuration,
         bindings: Vec::new(),
+        presence: false,
         waiter,
     }
 }
@@ -128,40 +133,73 @@ fn entry(ref_: &str, name: &str) -> PresenceEntry {
     }
 }
 
-/// The delivery of the presence state that holds `entries`, by key.
-fn delivered_state(entries: Vec<(&str, Vec<PresenceEntry>)>) -> Effect {
+/// The entries of each key, in a list.
+type Entries<'a> = Vec<(&'a str, Vec<PresenceEntry>)>;
+
+/// The map of `entries`.
+fn by_key(entries: Entries<'_>) -> BTreeMap<String, Vec<PresenceEntry>> {
+    entries
+        .into_iter()
+        .map(|(key, entries)| (key.to_owned(), entries))
+        .collect()
+}
+
+/// The delivery of a sync whose change has `joins` and `leaves`, and whose
+/// state holds `state`.
+fn delivered(joins: Entries<'_>, leaves: Entries<'_>, state: Entries<'_>) -> Effect {
     Effect::Deliver(
         CHANNEL,
-        Delivery::Presence(PresenceState {
-            entries: entries
-                .into_iter()
-                .map(|(key, entries)| (key.to_owned(), entries))
-                .collect(),
-        }),
+        Delivery::Presence {
+            change: PresenceChange {
+                joins: by_key(joins),
+                leaves: by_key(leaves),
+            },
+            state: PresenceState {
+                entries: by_key(state),
+            },
+        },
     )
 }
 
+/// The entry of `alice`, with ref `r1`.
+fn alice() -> PresenceEntry {
+    entry("r1", "alice")
+}
+
+/// The entry of `bob`, with ref `r2`.
+fn bob() -> PresenceEntry {
+    entry("r2", "bob")
+}
+
 #[test]
-fn delivers_the_state_of_a_first_presence_state() {
+fn delivers_the_joins_of_a_first_presence_state() {
     let mut harness = subscribed_with_presence(SocketId(1));
     assert_eq!(
         harness.handle(presence_state(alice_state())),
-        [delivered_state(vec![("alice", vec![entry("r1", "alice")])])]
+        [delivered(
+            vec![("alice", vec![alice()])],
+            Vec::new(),
+            vec![("alice", vec![alice()])]
+        )]
     );
 }
 
 #[test]
-fn delivers_the_state_of_a_presence_state_that_replaces_the_state() {
+fn delivers_the_joins_and_leaves_of_a_presence_state_that_replaces_the_state() {
     let mut harness = subscribed_with_presence(SocketId(1));
     harness.handle(presence_state(alice_state()));
     assert_eq!(
         harness.handle(presence_state(bob_state())),
-        [delivered_state(vec![("bob", vec![entry("r2", "bob")])])]
+        [delivered(
+            vec![("bob", vec![bob()])],
+            vec![("alice", vec![alice()])],
+            vec![("bob", vec![bob()])]
+        )]
     );
 }
 
 #[test]
-fn delivers_the_state_of_a_presence_state_that_only_removes_entries() {
+fn delivers_the_leaves_of_a_presence_state_that_only_removes_entries() {
     let mut harness = subscribed_with_presence(SocketId(1));
     harness.handle(presence_state(json!({
         "alice": {"metas": [{"phx_ref": "r1", "name": "alice"}]},
@@ -169,7 +207,11 @@ fn delivers_the_state_of_a_presence_state_that_only_removes_entries() {
     })));
     assert_eq!(
         harness.handle(presence_state(alice_state())),
-        [delivered_state(vec![("alice", vec![entry("r1", "alice")])])]
+        [delivered(
+            Vec::new(),
+            vec![("bob", vec![bob()])],
+            vec![("alice", vec![alice()])]
+        )]
     );
 }
 
@@ -202,20 +244,21 @@ fn presence_diff(joins: Value, leaves: Value) -> Event {
 }
 
 #[test]
-fn delivers_the_state_a_presence_diff_join_merges_into() {
+fn delivers_the_join_of_a_presence_diff_with_the_merged_state() {
     let mut harness = subscribed_with_presence(SocketId(1));
     harness.handle(presence_state(alice_state()));
     assert_eq!(
         harness.handle(presence_diff(bob_state(), json!({}))),
-        [delivered_state(vec![
-            ("alice", vec![entry("r1", "alice")]),
-            ("bob", vec![entry("r2", "bob")]),
-        ])]
+        [delivered(
+            vec![("bob", vec![bob()])],
+            Vec::new(),
+            vec![("alice", vec![alice()]), ("bob", vec![bob()])]
+        )]
     );
 }
 
 #[test]
-fn delivers_the_state_a_presence_diff_leave_removes_from() {
+fn delivers_the_leave_of_a_presence_diff_with_the_other_entries_of_its_key() {
     let mut harness = subscribed_with_presence(SocketId(1));
     harness.handle(presence_state(json!({
         "alice": {"metas": [
@@ -225,10 +268,11 @@ fn delivers_the_state_a_presence_diff_leave_removes_from() {
     })));
     assert_eq!(
         harness.handle(presence_diff(json!({}), alice_state())),
-        [delivered_state(vec![(
-            "alice",
-            vec![entry("r3", "alice-phone")]
-        )])]
+        [delivered(
+            Vec::new(),
+            vec![("alice", vec![alice()])],
+            vec![("alice", vec![entry("r3", "alice-phone")])]
+        )]
     );
 }
 
@@ -238,7 +282,11 @@ fn delivers_an_empty_state_once_the_last_entry_leaves() {
     harness.handle(presence_state(alice_state()));
     assert_eq!(
         harness.handle(presence_diff(json!({}), alice_state())),
-        [delivered_state(Vec::new())]
+        [delivered(
+            Vec::new(),
+            vec![("alice", vec![alice()])],
+            Vec::new()
+        )]
     );
 }
 
@@ -258,10 +306,11 @@ fn waits_for_the_first_state_with_a_diff_that_comes_before_it() {
     assert_eq!(harness.handle(presence_diff(bob_state(), json!({}))), []);
     assert_eq!(
         harness.handle(presence_state(alice_state())),
-        [delivered_state(vec![
-            ("alice", vec![entry("r1", "alice")]),
-            ("bob", vec![entry("r2", "bob")]),
-        ])]
+        [delivered(
+            vec![("alice", vec![alice()]), ("bob", vec![bob()])],
+            Vec::new(),
+            vec![("alice", vec![alice()]), ("bob", vec![bob()])]
+        )]
     );
 }
 
@@ -281,10 +330,11 @@ fn waits_for_the_first_state_of_a_new_join_with_a_diff() {
             "presence_state",
             alice_state()
         )),
-        [delivered_state(vec![
-            ("alice", vec![entry("r1", "alice")]),
-            ("bob", vec![entry("r2", "bob")]),
-        ])]
+        [delivered(
+            vec![("bob", vec![bob()])],
+            Vec::new(),
+            vec![("alice", vec![alice()]), ("bob", vec![bob()])]
+        )]
     );
 }
 
@@ -294,7 +344,11 @@ fn drops_a_diff_before_the_first_state_of_a_join_without_presence() {
     assert_eq!(harness.handle(presence_diff(bob_state(), json!({}))), []);
     assert_eq!(
         harness.handle(presence_state(alice_state())),
-        [delivered_state(vec![("alice", vec![entry("r1", "alice")])])]
+        [delivered(
+            vec![("alice", vec![alice()])],
+            Vec::new(),
+            vec![("alice", vec![alice()])]
+        )]
     );
 }
 
@@ -304,10 +358,11 @@ fn merges_a_diff_after_the_first_state_of_a_join_without_presence() {
     harness.handle(presence_state(alice_state()));
     assert_eq!(
         harness.handle(presence_diff(bob_state(), json!({}))),
-        [delivered_state(vec![
-            ("alice", vec![entry("r1", "alice")]),
-            ("bob", vec![entry("r2", "bob")]),
-        ])]
+        [delivered(
+            vec![("bob", vec![bob()])],
+            Vec::new(),
+            vec![("alice", vec![alice()]), ("bob", vec![bob()])]
+        )]
     );
 }
 
@@ -355,9 +410,142 @@ fn takes_a_presence_diff_for_the_current_join() {
             "presence_diff",
             json!({"joins": bob_state(), "leaves": {}})
         )),
-        [delivered_state(vec![
-            ("alice", vec![entry("r1", "alice")]),
-            ("bob", vec![entry("r2", "bob")]),
-        ])]
+        [delivered(
+            vec![("bob", vec![bob()])],
+            Vec::new(),
+            vec![("alice", vec![alice()]), ("bob", vec![bob()])]
+        )]
+    );
+}
+
+/// The `subscribe` of `waiter` on the channel under test, with a presence
+/// stream open when `presence` holds.
+fn subscribe_with_stream(waiter: WaiterId, presence: bool) -> Event {
+    Event::Subscribe {
+        channel: CHANNEL,
+        topic: TOPIC.to_owned(),
+        configuration: RealtimeChannelConfiguration::default(),
+        bindings: Vec::new(),
+        presence,
+        waiter,
+    }
+}
+
+/// The `presence` object of a join with no key, and presence `enabled`.
+fn presence_flag(enabled: bool) -> Value {
+    json!({"key": "", "enabled": enabled})
+}
+
+#[test]
+fn turns_presence_on_for_a_subscribe_with_an_open_presence_stream() {
+    let mut harness = Harness::connected(SocketId(1));
+    assert_eq!(
+        harness.handle(subscribe_with_stream(WaiterId(2), true)),
+        [
+            channel_status(RealtimeChannelStatus::Subscribing { attempt: 1 }),
+            join_with_presence("1", presence_flag(true)),
+            schedule_join_timeout("1"),
+        ]
+    );
+}
+
+#[test]
+fn keeps_presence_on_for_the_rejoin_of_a_subscription_with_a_stream() {
+    let mut harness = Harness::connected(SocketId(1));
+    harness.handle(subscribe_with_stream(WaiterId(2), true));
+    harness.handle(Event::TimerFired(join_timeout("1")));
+    assert_eq!(
+        harness.handle(Event::TimerFired(REJOIN)),
+        [
+            channel_status(RealtimeChannelStatus::Subscribing { attempt: 2 }),
+            join_with_presence("2", presence_flag(true)),
+            schedule_join_timeout("2"),
+        ]
+    );
+}
+
+#[test]
+fn keeps_the_presence_flag_of_a_joined_channel_on_a_new_subscribe() {
+    let mut harness = Harness::subscribed(SocketId(1));
+    assert_eq!(
+        harness.handle(subscribe_with_stream(WaiterId(3), true)),
+        [Effect::Resume(WaiterId(3), Outcome::Success)]
+    );
+    harness.handle(server_message(Some("1"), Some("1"), "phx_error", json!({})));
+    assert_eq!(
+        harness.handle(Event::TimerFired(REJOIN)),
+        [
+            channel_status(RealtimeChannelStatus::Subscribing { attempt: 2 }),
+            join_with_presence("2", presence_flag(false)),
+            schedule_join_timeout("2"),
+        ]
+    );
+}
+
+#[test]
+fn keeps_the_presence_flag_of_a_joining_channel_on_a_new_subscribe() {
+    let mut harness = Harness::connected(SocketId(1));
+    harness.handle(subscribe_with_stream(WaiterId(2), false));
+    assert_eq!(harness.handle(subscribe_with_stream(WaiterId(3), true)), []);
+    harness.handle(Event::TimerFired(join_timeout("1")));
+    assert_eq!(
+        harness.handle(Event::TimerFired(REJOIN)),
+        [
+            channel_status(RealtimeChannelStatus::Subscribing { attempt: 2 }),
+            join_with_presence("2", presence_flag(false)),
+            schedule_join_timeout("2"),
+        ]
+    );
+}
+
+#[test]
+fn takes_the_presence_flag_of_a_subscribe_after_an_unsubscribe() {
+    let mut harness = Harness::connected(SocketId(1));
+    harness.handle(subscribe_with_stream(WaiterId(2), true));
+    harness.handle(unsubscribe(WaiterId(3)));
+    assert_eq!(
+        harness.handle(subscribe_with_stream(WaiterId(4), false)),
+        [
+            channel_status(RealtimeChannelStatus::Subscribing { attempt: 1 }),
+            join_with_presence("3", presence_flag(false)),
+            schedule_join_timeout("3"),
+        ]
+    );
+}
+
+#[test]
+fn takes_the_presence_flag_of_a_subscribe_during_a_leave() {
+    let mut harness = Harness::subscribed(SocketId(1));
+    harness.handle(unsubscribe(WaiterId(3)));
+    assert_eq!(harness.handle(subscribe_with_stream(WaiterId(4), true)), []);
+    assert_eq!(
+        harness.handle(server_message(Some("1"), Some("2"), "phx_close", json!({}))),
+        [
+            Effect::Resume(WaiterId(3), Outcome::Success),
+            channel_status(RealtimeChannelStatus::Unsubscribed),
+            Effect::Cancel(TimerId::LeaveTimeout {
+                channel: CHANNEL,
+                ref_: "2".to_owned(),
+            }),
+            channel_status(RealtimeChannelStatus::Subscribing { attempt: 1 }),
+            join_with_presence("3", presence_flag(true)),
+            schedule_join_timeout("3"),
+        ]
+    );
+}
+
+#[test]
+fn waits_for_the_first_state_of_a_join_with_a_presence_stream() {
+    let mut harness = Harness::connected(SocketId(1));
+    harness.handle(subscribe_with_stream(WaiterId(2), true));
+    harness.handle(reply("1", "ok", json!({})));
+    assert_eq!(harness.handle(presence_diff(bob_state(), json!({}))), []);
+    assert_eq!(
+        harness.handle(presence_state(alice_state())),
+        [delivered(
+            vec![("alice", vec![alice()]), ("bob", vec![bob()])],
+            Vec::new(),
+            vec![("alice", vec![alice()]), ("bob", vec![bob()])]
+        )]
     );
 }

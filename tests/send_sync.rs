@@ -8,11 +8,11 @@ use supabase_realtime::{
     BroadcastMessage, BroadcastOptions, BroadcastPayload, BroadcastReplay, Broadcasts,
     ChannelEvents, ChannelStatusChanges, ErrorKind, HeartbeatEvent, Heartbeats, PostgresChange,
     PostgresChangeEvent, PostgresChangeKind, PostgresChanges, PostgresChangesOptions,
-    PostgresColumn, PostgresRow, PresenceEntry, PresenceState, RealtimeChannel,
-    RealtimeChannelConfiguration, RealtimeChannelEvent, RealtimeChannelStatus, RealtimeClient,
-    RealtimeClientBuilder, RealtimeClientStatus, RealtimeError, RealtimePostgresFilter,
-    RealtimePostgresIsValue, RealtimeServerLogLevel, StatusChanges, TypedBroadcastMessage,
-    TypedBroadcasts, WebSocketConnection, WebSocketEvent, WebSocketFrame,
+    PostgresColumn, PostgresRow, PresenceChange, PresenceChanges, PresenceEntry, PresenceState,
+    RealtimeChannel, RealtimeChannelConfiguration, RealtimeChannelEvent, RealtimeChannelStatus,
+    RealtimeClient, RealtimeClientBuilder, RealtimeClientStatus, RealtimeError,
+    RealtimePostgresFilter, RealtimePostgresIsValue, RealtimeServerLogLevel, StatusChanges,
+    TypedBroadcastMessage, TypedBroadcasts, WebSocketConnection, WebSocketEvent, WebSocketFrame,
 };
 // On wasm32 the tests run in Node and in Chrome under wasm-bindgen-test.
 #[cfg(target_arch = "wasm32")]
@@ -62,6 +62,8 @@ fn the_public_types_are_send_and_sync() {
     send_sync::<PostgresChangesOptions>();
     send_sync::<PostgresColumn>();
     send_sync::<PostgresRow>();
+    send_sync::<PresenceChange>();
+    send_sync::<PresenceChanges>();
     send_sync::<PresenceEntry>();
     send_sync::<PresenceState>();
     send_sync::<RealtimePostgresFilter>();

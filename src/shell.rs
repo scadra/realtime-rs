@@ -162,6 +162,8 @@ pub(crate) enum Input {
         configuration: RealtimeChannelConfiguration,
         /// The options of its open Postgres changes streams, in order.
         bindings: Vec<PostgresChangesOptions>,
+        /// Whether a presence stream is open.
+        presence: bool,
         /// The caller.
         waiter: WaiterId,
         /// Where the outcome goes.
@@ -429,6 +431,7 @@ impl Shell {
                 topic,
                 configuration,
                 bindings,
+                presence,
                 waiter,
                 reply,
             } => {
@@ -438,6 +441,7 @@ impl Shell {
                     topic,
                     configuration,
                     bindings,
+                    presence,
                     waiter,
                 });
             }
