@@ -2771,3 +2771,58 @@ async fn ends_the_presence_streams_of_a_channel_the_server_closed() {
         "{state:?}"
     );
 }
+
+#[tokio::test]
+async fn ends_a_presence_changes_stream_opened_after_subscribe_without_presence() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let (subscribed, _socket) = tokio::join!(channel.subscribe(), accept_and_confirm(&server));
+    subscribed.unwrap();
+    let mut late = channel.presence_changes();
+    assert!(timeout(WAIT, late.next()).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn ends_a_presence_states_stream_opened_after_subscribe_without_presence() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let (subscribed, _socket) = tokio::join!(channel.subscribe(), accept_and_confirm(&server));
+    subscribed.unwrap();
+    let mut late = channel.presence_states();
+    let first = timeout(WAIT, late.next()).await.unwrap();
+    let end = timeout(WAIT, late.next()).await.unwrap();
+    assert_eq!((first, end), (Some(Default::default()), None));
+}
+
+#[tokio::test]
+async fn accepts_a_late_presence_stream_when_an_earlier_one_turned_presence_on() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let _early = channel.presence_changes();
+    let (subscribed, mut socket) = tokio::join!(channel.subscribe(), accept_and_confirm(&server));
+    subscribed.unwrap();
+    let mut late = channel.presence_changes();
+    presence_state(&mut socket, json!({"u1": {"metas": [{"phx_ref": "r1"}]}})).await;
+    let change = timeout(WAIT, late.next()).await.unwrap().unwrap();
+    assert_eq!(change.joins()["u1"][0].ref_(), "r1", "{change:?}");
+}
+
+#[tokio::test]
+async fn accepts_a_late_presence_stream_on_a_channel_with_presence_enabled() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel_with(
+        "room:lobby",
+        RealtimeChannelConfiguration::new().presence_enabled(true),
+    );
+    let (subscribed, mut socket) = tokio::join!(channel.subscribe(), accept_and_confirm(&server));
+    subscribed.unwrap();
+    let mut late = channel.presence_states();
+    timeout(WAIT, late.next()).await.unwrap();
+    presence_state(&mut socket, json!({"u1": {"metas": [{"phx_ref": "r1"}]}})).await;
+    let state = timeout(WAIT, late.next()).await.unwrap().unwrap();
+    assert_eq!(keys(&state), ["u1"]);
+}

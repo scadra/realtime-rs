@@ -430,3 +430,22 @@ fn logs_presence_for_a_stale_join() {
         "{logs}"
     );
 }
+
+#[test]
+fn warns_of_a_presence_stream_opened_after_subscribe_without_presence() {
+    let mut harness = Harness::subscribed(SocketId(1));
+    let logs = logs_of(|| {
+        harness.handle(Event::PresenceStreamOpened {
+            channel: CHANNEL,
+            stream: crate::machine::StreamId(1),
+        })
+    });
+    assert!(
+        logs.contains(
+            "WARN Cannot open \"presence\" streams for \"room:lobby\" after `subscribe()`, \
+             because presence is off for this channel. Open a presence stream before \
+             subscribing, or set `presence_enabled(true)` in the channel configuration."
+        ),
+        "{logs}"
+    );
+}

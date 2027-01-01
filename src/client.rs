@@ -22,7 +22,7 @@ use crate::{
     RealtimeChannelEvent, RealtimeChannelStatus, RealtimeClientStatus, RealtimeError,
     RealtimeServerLogLevel, Result, WebSocketTransport, endpoint,
     http::Http,
-    machine::{AccessToken, ChannelId, Delivery, Options, Outcome, WaiterId},
+    machine::{AccessToken, ChannelId, Delivery, Options, Outcome, StreamId, WaiterId},
     shell::{self, Input, Shared, Shell},
 };
 
@@ -126,6 +126,8 @@ pub(crate) struct Registry {
     entries: Vec<Registered>,
     /// The last channel id issued.
     last_id: u64,
+    /// The last presence stream id issued.
+    last_stream: u64,
 }
 
 /// A live channel, the subscribers of its status, those of its broadcasts
@@ -142,7 +144,9 @@ struct Registered {
     )>,
     events: Vec<mpsc::UnboundedSender<RealtimeChannelEvent>>,
     presence: watch::Sender<PresenceState>,
-    presence_changes: Vec<mpsc::UnboundedSender<PresenceChange>>,
+    presence_changes: Vec<(StreamId, mpsc::UnboundedSender<PresenceChange>)>,
+    /// What ends each presence state stream: dropping the sender.
+    presence_state_ends: Vec<(StreamId, oneshot::Sender<()>)>,
 }
 
 impl Registry {
@@ -231,37 +235,66 @@ impl Registry {
         }
     }
 
-    /// Adds `subscriber` to the presence changes of `channel`. A spent
-    /// channel drops it, which ends its stream.
+    /// Adds `subscriber` to the presence changes of `channel`, and returns
+    /// the id of its stream. A spent channel drops it, which ends its
+    /// stream, and returns `None`.
     pub(crate) fn listen_presence(
         &mut self,
         channel: &RealtimeChannel,
         subscriber: mpsc::UnboundedSender<PresenceChange>,
-    ) {
+    ) -> Option<StreamId> {
+        let entry = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.channel.is(channel))?;
+        // A stream whose consumer is gone leaves here too, so a quiet
+        // channel does not keep them.
+        entry
+            .presence_changes
+            .retain(|(_, subscriber)| !subscriber.is_closed());
+        self.last_stream += 1;
+        let stream = StreamId(self.last_stream);
+        entry.presence_changes.push((stream, subscriber));
+        Some(stream)
+    }
+
+    /// A receiver of the presence state of `channel`, what ends its stream,
+    /// and the id of that stream, or `None` for a spent channel.
+    pub(crate) fn watch_presence(
+        &mut self,
+        channel: &RealtimeChannel,
+    ) -> Option<(
+        StreamId,
+        watch::Receiver<PresenceState>,
+        oneshot::Receiver<()>,
+    )> {
+        let entry = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.channel.is(channel))?;
+        // A stream whose consumer is gone leaves here too.
+        entry
+            .presence_state_ends
+            .retain(|(_, end)| !end.is_closed());
+        self.last_stream += 1;
+        let stream = StreamId(self.last_stream);
+        let (end, ended) = oneshot::channel();
+        entry.presence_state_ends.push((stream, end));
+        Some((stream, entry.presence.subscribe(), ended))
+    }
+
+    /// Ends the presence stream `stream` of the live channel `id`.
+    pub(crate) fn end_presence_stream(&mut self, id: ChannelId, stream: StreamId) {
         if let Some(entry) = self
             .entries
             .iter_mut()
-            .find(|entry| entry.channel.is(channel))
+            .find(|entry| entry.channel.id() == id)
         {
-            // A stream whose consumer is gone leaves here too, so a quiet
-            // channel does not keep them.
+            entry.presence_changes.retain(|(other, _)| *other != stream);
             entry
-                .presence_changes
-                .retain(|subscriber| !subscriber.is_closed());
-            entry.presence_changes.push(subscriber);
+                .presence_state_ends
+                .retain(|(other, _)| *other != stream);
         }
-    }
-
-    /// A receiver of the presence state of `channel`, or `None` for a
-    /// spent channel.
-    pub(crate) fn watch_presence(
-        &self,
-        channel: &RealtimeChannel,
-    ) -> Option<watch::Receiver<PresenceState>> {
-        self.entries
-            .iter()
-            .find(|entry| entry.channel.is(channel))
-            .map(|entry| entry.presence.subscribe())
     }
 
     /// Whether a presence stream of `channel` is open, which turns presence
@@ -272,11 +305,14 @@ impl Registry {
             .iter()
             .find(|entry| entry.channel.is(channel))
             .is_some_and(|entry| {
-                entry.presence.receiver_count() > 0
+                entry
+                    .presence_state_ends
+                    .iter()
+                    .any(|(_, end)| !end.is_closed())
                     || entry
                         .presence_changes
                         .iter()
-                        .any(|subscriber| !subscriber.is_closed())
+                        .any(|(_, subscriber)| !subscriber.is_closed())
             })
     }
 
@@ -345,7 +381,7 @@ impl Registry {
                 entry.presence.send_replace(state);
                 entry
                     .presence_changes
-                    .retain(|subscriber| subscriber.send(change.clone()).is_ok());
+                    .retain(|(_, subscriber)| subscriber.send(change.clone()).is_ok());
             }
         }
     }
@@ -543,6 +579,7 @@ impl RealtimeClient {
             events: Vec::new(),
             presence: watch::Sender::new(PresenceState::default()),
             presence_changes: Vec::new(),
+            presence_state_ends: Vec::new(),
         });
         let _ = self.inner.inbox.send(Input::ChannelCreated(id));
         channel
@@ -1092,6 +1129,7 @@ mod tests {
             events: Vec::new(),
             presence: watch::Sender::new(PresenceState::default()),
             presence_changes: Vec::new(),
+            presence_state_ends: Vec::new(),
         });
         (registry, channel)
     }
@@ -1259,6 +1297,28 @@ mod tests {
     }
 
     #[test]
+    fn forgets_a_dropped_presence_state_stream_once_another_is_asked() {
+        let (mut registry, channel) = registry_with_a_channel();
+        let (kept, _receiver, _ended) = registry.watch_presence(&channel).unwrap();
+        drop(registry.watch_presence(&channel));
+        let (asked, _other_receiver, _other_ended) = registry.watch_presence(&channel).unwrap();
+        let streams: Vec<_> = registry.entries[0]
+            .presence_state_ends
+            .iter()
+            .map(|(stream, _)| *stream)
+            .collect();
+        assert_eq!(streams, [kept, asked]);
+    }
+
+    #[test]
+    fn requests_no_presence_for_a_presence_state_stream_it_ended() {
+        let (mut registry, channel) = registry_with_a_channel();
+        let (stream, _receiver, _ended) = registry.watch_presence(&channel).unwrap();
+        registry.end_presence_stream(ChannelId(1), stream);
+        assert!(!registry.presence_requested(&channel));
+    }
+
+    #[test]
     fn requests_no_presence_for_a_spent_channel() {
         let (mut registry, channel) = registry_with_a_channel();
         let (subscriber, _changes) = mpsc::unbounded_channel();
@@ -1269,15 +1329,70 @@ mod tests {
 
     #[test]
     fn requests_presence_while_a_presence_state_receiver_is_open() {
-        let (registry, channel) = registry_with_a_channel();
+        let (mut registry, channel) = registry_with_a_channel();
         let _states = registry.watch_presence(&channel);
         assert!(registry.presence_requested(&channel));
     }
 
     #[test]
     fn requests_no_presence_once_the_presence_state_receiver_is_dropped() {
-        let (registry, channel) = registry_with_a_channel();
+        let (mut registry, channel) = registry_with_a_channel();
         drop(registry.watch_presence(&channel));
         assert!(!registry.presence_requested(&channel));
+    }
+
+    #[test]
+    fn ends_the_presence_changes_stream_it_is_asked_to_end() {
+        let (mut registry, channel) = registry_with_a_channel();
+        let (ended, mut ended_changes) = mpsc::unbounded_channel();
+        let stream = registry.listen_presence(&channel, ended).unwrap();
+        let (kept, mut kept_changes) = mpsc::unbounded_channel();
+        registry.listen_presence(&channel, kept);
+        registry.end_presence_stream(ChannelId(1), stream);
+        assert_eq!(
+            (ended_changes.try_recv(), kept_changes.try_recv(),),
+            (
+                Err(mpsc::error::TryRecvError::Disconnected),
+                Err(mpsc::error::TryRecvError::Empty),
+            )
+        );
+    }
+
+    #[test]
+    fn ends_the_presence_state_stream_it_is_asked_to_end() {
+        let (mut registry, channel) = registry_with_a_channel();
+        let (stream, _receiver, mut ended) = registry.watch_presence(&channel).unwrap();
+        let (_, _other_receiver, mut kept) = registry.watch_presence(&channel).unwrap();
+        registry.end_presence_stream(ChannelId(1), stream);
+        assert_eq!(
+            (ended.try_recv(), kept.try_recv()),
+            (
+                Err(oneshot::error::TryRecvError::Closed),
+                Err(oneshot::error::TryRecvError::Empty),
+            )
+        );
+    }
+
+    #[test]
+    fn issues_a_new_id_for_each_presence_stream() {
+        let (mut registry, channel) = registry_with_a_channel();
+        let (changes, _changes) = mpsc::unbounded_channel();
+        let first = registry.listen_presence(&channel, changes).unwrap();
+        let (second, _, _) = registry.watch_presence(&channel).unwrap();
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn issues_no_presence_stream_for_a_spent_channel() {
+        let (mut registry, channel) = registry_with_a_channel();
+        registry.finish(ChannelId(1));
+        let (changes, _changes) = mpsc::unbounded_channel();
+        assert_eq!(
+            (
+                registry.listen_presence(&channel, changes),
+                registry.watch_presence(&channel).is_none(),
+            ),
+            (None, true)
+        );
     }
 }

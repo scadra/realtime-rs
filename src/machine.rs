@@ -72,6 +72,11 @@ impl fmt::Debug for AccessToken {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct ChannelId(pub(crate) u64);
 
+/// One presence stream of a channel. The shell issues it, so the machine
+/// can end a stream it does not accept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct StreamId(pub(crate) u64);
+
 /// When an event happens. The machine has no clock and no random source, so
 /// the shell passes both in.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -220,6 +225,13 @@ pub(crate) enum Event {
         /// they were opened.
         bindings: Vec<PostgresChangesOptions>,
     },
+    /// A presence stream was opened on a channel.
+    PresenceStreamOpened {
+        /// The channel.
+        channel: ChannelId,
+        /// The stream.
+        stream: StreamId,
+    },
     /// `set_auth` was called. `None` asks the access token callback.
     SetAuth(Option<AccessToken>),
     /// The access token callback returned for fetch `generation`. `None`
@@ -320,6 +332,13 @@ pub(crate) enum Effect {
     },
     /// Hands `Delivery` to the streams of a channel.
     Deliver(ChannelId, Delivery),
+    /// Ends a presence stream that the channel does not accept.
+    EndPresenceStream {
+        /// The channel.
+        channel: ChannelId,
+        /// The stream.
+        stream: StreamId,
+    },
 }
 
 /// One element for the streams of a channel.
@@ -499,6 +518,24 @@ impl ChannelRecord {
     /// as supabase-swift's `joinsWithPresence`.
     fn joins_with_presence(&self) -> bool {
         self.presence_requested || self.configuration.presence_enabled
+    }
+
+    /// Whether a presence stream opened now gets events, as
+    /// supabase-swift's `acceptsPresenceStream`. Before a subscription
+    /// starts, the stream turns presence on for it. Once it started, its
+    /// joins must ask for presence.
+    fn accepts_presence_stream(&self) -> bool {
+        match self.phase {
+            Phase::Unsubscribed | Phase::Failed(_) => true,
+            Phase::Leaving { .. } => {
+                self.subscribe_waiters.is_empty() || self.joins_with_presence()
+            }
+            Phase::WaitingForSocket { .. }
+            | Phase::RefreshingToken { .. }
+            | Phase::WaitingToRetry { .. }
+            | Phase::Joining { .. }
+            | Phase::Subscribed { .. } => self.joins_with_presence(),
+        }
     }
 
     /// The ref of the join the server can still confirm, or already
@@ -785,6 +822,9 @@ impl Machine {
             Event::Unsubscribe { channel, waiter } => self.unsubscribe(channel, waiter),
             Event::BindingsChanged { channel, bindings } => {
                 self.bindings_changed(channel, bindings)
+            }
+            Event::PresenceStreamOpened { channel, stream } => {
+                self.presence_stream_opened(channel, stream)
             }
             Event::ChannelCreated(channel) => {
                 self.registered.insert(channel);

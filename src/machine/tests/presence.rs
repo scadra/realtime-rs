@@ -5,7 +5,8 @@ use super::*;
 use std::collections::BTreeMap;
 
 use crate::{
-    PostgresChangesOptions, PresenceChange, PresenceEntry, PresenceState, machine::Delivery,
+    PostgresChangesOptions, PresenceChange, PresenceEntry, PresenceState,
+    machine::{ChannelRecord, Delivery, Phase, StreamId},
 };
 
 // On wasm32 the tests run in Node and in Chrome under wasm-bindgen-test.
@@ -637,4 +638,120 @@ fn waits_for_the_first_state_of_the_next_join_after_an_unsubscribe() {
             vec![("alice", vec![alice()]), ("bob", vec![bob()])]
         )]
     );
+}
+
+/// The record of a channel in `phase`, with presence on when `enabled`.
+fn record_in(phase: Phase, enabled: bool) -> ChannelRecord {
+    let mut record = ChannelRecord::new(
+        TOPIC,
+        RealtimeChannelConfiguration::new().presence_enabled(enabled),
+    );
+    record.phase = phase;
+    record
+}
+
+/// A phase of each kind a subscription goes through.
+fn subscription_phases() -> Vec<Phase> {
+    vec![
+        Phase::WaitingForSocket { attempt: 1 },
+        Phase::RefreshingToken { attempt: 1 },
+        Phase::Joining {
+            ref_: "1".to_owned(),
+            attempt: 1,
+        },
+        Phase::WaitingToRetry {
+            attempt: 1,
+            retry_in: Duration::from_secs(1),
+            last_error: lost(),
+        },
+        Phase::Subscribed {
+            join_ref: "1".to_owned(),
+        },
+    ]
+}
+
+#[test]
+fn accepts_a_presence_stream_on_a_channel_without_presence_only_before_it_joins() {
+    let before = [
+        Phase::Unsubscribed,
+        Phase::Failed(lost()),
+        Phase::Leaving {
+            join_ref: "1".to_owned(),
+            leave_ref: "2".to_owned(),
+        },
+    ];
+    let accepts: Vec<_> = before
+        .into_iter()
+        .chain(subscription_phases())
+        .map(|phase| record_in(phase, false).accepts_presence_stream())
+        .collect();
+    assert_eq!(
+        accepts,
+        [true, true, true, false, false, false, false, false]
+    );
+}
+
+#[test]
+fn accepts_a_presence_stream_in_a_subscription_with_presence_on() {
+    let accepts: Vec<_> = subscription_phases()
+        .into_iter()
+        .map(|phase| record_in(phase, true).accepts_presence_stream())
+        .collect();
+    assert_eq!(accepts, [true; 5]);
+}
+
+#[test]
+fn accepts_a_presence_stream_during_a_leave_only_for_a_queued_subscribe_with_presence() {
+    let leaving = || {
+        let mut record = record_in(
+            Phase::Leaving {
+                join_ref: "1".to_owned(),
+                leave_ref: "2".to_owned(),
+            },
+            false,
+        );
+        record.subscribe_waiters = vec![WaiterId(1)];
+        record
+    };
+    let mut with_presence = leaving();
+    with_presence.presence_requested = true;
+    assert_eq!(
+        (
+            leaving().accepts_presence_stream(),
+            with_presence.accepts_presence_stream()
+        ),
+        (false, true)
+    );
+}
+
+/// The opening of the presence stream 7 on the channel under test.
+fn presence_stream_opened() -> Event {
+    Event::PresenceStreamOpened {
+        channel: CHANNEL,
+        stream: StreamId(7),
+    }
+}
+
+#[test]
+fn ends_a_presence_stream_opened_on_a_subscribed_channel_without_presence() {
+    let mut harness = Harness::subscribed(SocketId(1));
+    assert_eq!(
+        harness.handle(presence_stream_opened()),
+        [Effect::EndPresenceStream {
+            channel: CHANNEL,
+            stream: StreamId(7),
+        }]
+    );
+}
+
+#[test]
+fn keeps_a_presence_stream_opened_on_a_subscribed_channel_with_presence() {
+    let mut harness = subscribed_with_presence(SocketId(1));
+    assert_eq!(harness.handle(presence_stream_opened()), []);
+}
+
+#[test]
+fn keeps_a_presence_stream_opened_before_the_first_subscribe() {
+    let mut harness = Harness::connected(SocketId(1));
+    assert_eq!(harness.handle(presence_stream_opened()), []);
 }

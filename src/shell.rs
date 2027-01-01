@@ -22,7 +22,7 @@ use crate::{
     client::{AccessTokenCallback, Registry},
     machine::{
         AccessToken, ChannelId, CoreTime, Effect, Event, Machine, Options, Outcome, SocketId,
-        TimerId, WaiterId,
+        StreamId, TimerId, WaiterId,
     },
     protocol::{self, DecodedBroadcast, FramePayload, Message},
     transport::Events,
@@ -110,6 +110,13 @@ pub(crate) enum Input {
         channel: ChannelId,
         /// The options of its open Postgres changes streams, in order.
         bindings: Vec<PostgresChangesOptions>,
+    },
+    /// A presence stream was opened on a channel.
+    PresenceStreamOpened {
+        /// The channel.
+        channel: ChannelId,
+        /// The stream.
+        stream: StreamId,
     },
     /// `set_auth` was called.
     SetAuth {
@@ -388,6 +395,9 @@ impl Shell {
             Input::BindingsChanged { channel, bindings } => {
                 self.apply(Event::BindingsChanged { channel, bindings });
             }
+            Input::PresenceStreamOpened { channel, stream } => {
+                self.apply(Event::PresenceStreamOpened { channel, stream });
+            }
             Input::SetAuth { token, done } => {
                 // Only `set_auth(None)` waits for the callback.
                 let waits = token.is_none();
@@ -566,6 +576,9 @@ impl Shell {
             Effect::FinishChannel(channel) => self.registry().finish(channel),
             Effect::FetchAccessToken { generation } => self.fetch_access_token(generation),
             Effect::Deliver(channel, delivery) => self.registry().deliver(channel, delivery),
+            Effect::EndPresenceStream { channel, stream } => {
+                self.registry().end_presence_stream(channel, stream)
+            }
         }
     }
 

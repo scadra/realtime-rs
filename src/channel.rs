@@ -154,8 +154,10 @@ impl RealtimeChannel {
     /// is gone, and at once on a removed channel.
     ///
     /// A presence stream open at [`RealtimeChannel::subscribe`] turns
-    /// presence on for the joins of that subscription, and its rejoins. To
-    /// open the stream later, turn presence on with
+    /// presence on for the joins of that subscription, and its rejoins. A
+    /// stream opened once the subscription started, on a channel whose joins
+    /// do not ask for presence, ends a moment later with a warning in the
+    /// log. To open the stream later, turn presence on with
     /// [`RealtimeChannelConfiguration::presence_enabled`].
     ///
     /// # Example
@@ -179,7 +181,15 @@ impl RealtimeChannel {
     pub fn presence_changes(&self) -> PresenceChanges {
         let (subscriber, changes) = mpsc::unbounded_channel();
         if let Some(client) = self.inner.client.upgrade() {
-            client.registry().listen_presence(self, subscriber);
+            let mut registry = client.registry();
+            if let Some(stream) = registry.listen_presence(self, subscriber) {
+                // Sent under the lock, so the shell sees the stream before
+                // a subscribe that comes after it.
+                let _ = client.inbox.send(Input::PresenceStreamOpened {
+                    channel: self.inner.id,
+                    stream,
+                });
+            }
         }
         PresenceChanges { changes }
     }
@@ -192,7 +202,8 @@ impl RealtimeChannel {
     ///
     /// As [`RealtimeChannel::presence_changes`], a stream open at
     /// [`RealtimeChannel::subscribe`] turns presence on for the joins of
-    /// that subscription.
+    /// that subscription, and one opened later on a channel without
+    /// presence ends, after the current state.
     ///
     /// # Example
     ///
@@ -211,18 +222,29 @@ impl RealtimeChannel {
     /// # }
     /// ```
     pub fn presence_states(&self) -> PresenceStates {
-        let receiver = self
-            .inner
-            .client
-            .upgrade()
-            .and_then(|client| client.registry().watch_presence(self));
-        let states = stream::unfold((receiver, true), |(receiver, is_first)| async move {
-            let mut receiver = receiver?;
+        let watched = self.inner.client.upgrade().and_then(|client| {
+            let mut registry = client.registry();
+            let (stream, receiver, ended) = registry.watch_presence(self)?;
+            // Sent under the lock, so the shell sees the stream before a
+            // subscribe that comes after it.
+            let _ = client.inbox.send(Input::PresenceStreamOpened {
+                channel: self.inner.id,
+                stream,
+            });
+            Some((receiver, ended))
+        });
+        let states = stream::unfold((watched, true), |(watched, is_first)| async move {
+            let (mut receiver, mut ended) = watched?;
             if !is_first {
-                receiver.changed().await.ok()?;
+                let changed = pin!(receiver.changed());
+                // The registry ends the stream by dropping the other side of
+                // `ended`.
+                let Either::Left((Ok(()), _)) = future::select(changed, &mut ended).await else {
+                    return None;
+                };
             }
             let state = receiver.borrow_and_update().clone();
-            Some((state, (Some(receiver), false)))
+            Some((state, (Some((receiver, ended)), false)))
         });
         PresenceStates {
             states: Box::pin(states.fuse()),

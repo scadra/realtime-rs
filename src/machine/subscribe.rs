@@ -7,7 +7,7 @@ use serde_json::{Map, Value, json};
 
 use super::{
     AccessToken, ChannelId, ChannelRecord, Connection, Delivery, Effect, Event, Machine, Outcome,
-    Phase, TimerId, WaiterId, inbound,
+    Phase, StreamId, TimerId, WaiterId, inbound,
 };
 use crate::{
     PostgresChangesOptions, RealtimeChannelConfiguration, RealtimeChannelEvent, RealtimeError,
@@ -144,6 +144,29 @@ impl Machine {
             }
         });
         effects
+    }
+
+    /// Ends the presence stream `stream` of `channel` when the channel does
+    /// not accept it, with supabase-swift's warning. A channel that never
+    /// subscribed accepts it.
+    pub(super) fn presence_stream_opened(
+        &self,
+        channel: ChannelId,
+        stream: StreamId,
+    ) -> Vec<Effect> {
+        let Some(record) = self.channels.get(&channel) else {
+            return Vec::new();
+        };
+        if record.accepts_presence_stream() {
+            return Vec::new();
+        }
+        tracing::warn!(
+            "Cannot open \"presence\" streams for \"{}\" after `subscribe()`, because \
+             presence is off for this channel. Open a presence stream before subscribing, \
+             or set `presence_enabled(true)` in the channel configuration.",
+            super::topic(&record.wire_topic)
+        );
+        vec![Effect::EndPresenceStream { channel, stream }]
     }
 
     /// Starts join attempt `attempt` of `channel`: sends `phx_join` on a
