@@ -278,6 +278,22 @@ fn waits_and_joins_again_after_a_join_error_that_may_pass() {
     );
 }
 
+/// supabase-swift does not count `PresenceKeyTooLarge` as fatal, so a join
+/// with a presence key over the server's limit retries without end.
+#[test]
+fn waits_and_joins_again_after_a_presence_key_too_large() {
+    let mut harness = joining();
+    let reason = "PresenceKeyTooLarge: Presence key is 1025 bytes, the maximum is 1024 bytes";
+    assert_eq!(
+        harness.handle(reply("1", "error", json!({"reason": reason}))),
+        [
+            resubscribing(1, Duration::from_secs(1), RealtimeError::join_error(reason)),
+            Effect::Schedule(REJOIN, Duration::from_secs(1)),
+            cancel_join_timeout("1"),
+        ]
+    );
+}
+
 #[test]
 fn waits_thirty_seconds_after_a_rate_limit() {
     let mut harness = joining();
