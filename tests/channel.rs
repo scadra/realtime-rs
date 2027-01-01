@@ -1678,7 +1678,9 @@ async fn refuses_to_store_an_http_broadcast_on_a_public_channel_before_seeing_it
     let server = Server::start().await;
     let client = client(&server);
     let channel = client.channel("room:lobby");
-    client.remove_channel(&channel).await;
+    timeout(WAIT, client.remove_channel(&channel))
+        .await
+        .unwrap();
     let error = channel
         .http_send_with("cursor", &json!({}), BroadcastOptions::new().persist())
         .await
