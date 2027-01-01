@@ -2612,3 +2612,115 @@ async fn ends_at_once_the_presence_changes_asked_of_a_removed_channel() {
     let mut changes = channel.presence_changes();
     assert!(timeout(WAIT, changes.next()).await.unwrap().is_none());
 }
+
+/// The keys of `state`.
+fn keys(state: &supabase_realtime::PresenceState) -> Vec<&str> {
+    state.entries().keys().map(String::as_str).collect()
+}
+
+#[tokio::test]
+async fn streams_the_current_presence_state_then_each_sync() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let mut states = channel.presence_states();
+    let first = timeout(WAIT, states.next()).await.unwrap().unwrap();
+    let (subscribed, mut socket) = tokio::join!(channel.subscribe(), accept_and_confirm(&server));
+    subscribed.unwrap();
+    presence_state(&mut socket, json!({"u1": {"metas": [{"phx_ref": "r1"}]}})).await;
+    let synced = timeout(WAIT, states.next()).await.unwrap().unwrap();
+    presence_diff(
+        &mut socket,
+        json!({"u2": {"metas": [{"phx_ref": "r2"}]}}),
+        json!({}),
+    )
+    .await;
+    let joined = timeout(WAIT, states.next()).await.unwrap().unwrap();
+    assert_eq!(
+        (keys(&first), keys(&synced), keys(&joined)),
+        (vec![], vec!["u1"], vec!["u1", "u2"])
+    );
+}
+
+#[tokio::test]
+async fn skips_to_the_latest_presence_state_for_a_slow_consumer() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let mut states = channel.presence_states();
+    timeout(WAIT, states.next()).await.unwrap();
+    let (subscribed, mut socket) = tokio::join!(channel.subscribe(), accept_and_confirm(&server));
+    subscribed.unwrap();
+    presence_state(&mut socket, json!({"u1": {"metas": [{"phx_ref": "r1"}]}})).await;
+    presence_diff(
+        &mut socket,
+        json!({"u2": {"metas": [{"phx_ref": "r2"}]}}),
+        json!({}),
+    )
+    .await;
+    presence_keys(&channel, &["u1", "u2"]).await;
+    let latest = timeout(WAIT, states.next()).await.unwrap().unwrap();
+    assert_eq!(keys(&latest), ["u1", "u2"]);
+}
+
+#[tokio::test]
+async fn turns_presence_on_in_the_join_for_an_open_presence_states_stream() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let _states = channel.presence_states();
+    let join = join_of(&server, &channel).await;
+    assert_eq!(
+        join[4]["config"]["presence"],
+        json!({"key": "", "enabled": true}),
+        "{join}"
+    );
+}
+
+#[tokio::test]
+async fn ends_at_once_the_presence_states_asked_of_a_removed_channel() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    timeout(WAIT, client.remove_channel(&channel))
+        .await
+        .unwrap();
+    let mut states = channel.presence_states();
+    assert!(timeout(WAIT, states.next()).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn keeps_reading_the_end_of_the_presence_states_of_a_removed_channel() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    timeout(WAIT, client.remove_channel(&channel))
+        .await
+        .unwrap();
+    let mut states = channel.presence_states();
+    let ends = (
+        timeout(WAIT, states.next()).await.unwrap(),
+        timeout(WAIT, states.next()).await.unwrap(),
+    );
+    assert_eq!(ends, (None, None));
+}
+
+#[tokio::test]
+async fn ends_the_presence_states_of_a_removed_channel() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let mut states = channel.presence_states();
+    timeout(WAIT, states.next()).await.unwrap();
+    timeout(WAIT, client.remove_channel(&channel))
+        .await
+        .unwrap();
+    assert!(timeout(WAIT, states.next()).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn names_the_presence_states_in_its_debug_output() {
+    let server = Server::start().await;
+    let states = client(&server).channel("room:lobby").presence_states();
+    assert_eq!(format!("{states:?}"), "PresenceStates { .. }");
+}

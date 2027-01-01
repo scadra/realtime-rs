@@ -10,7 +10,11 @@ use std::{
 };
 
 use futures_core::Stream;
-use futures_util::future::{self, Either};
+use futures_util::{
+    StreamExt,
+    future::{self, Either},
+    stream,
+};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
@@ -171,6 +175,51 @@ impl RealtimeChannel {
             client.registry().listen_presence(self, subscriber);
         }
         PresenceChanges { changes }
+    }
+
+    /// The presence state of the channel: the current one at once, then the
+    /// state each sync leaves, as supabase-swift's `presenceStates`. A
+    /// consumer that reads slower than the syncs come gets the latest state
+    /// and skips the ones in between. The stream ends once the channel is
+    /// removed or the client is gone, and at once on a removed channel.
+    ///
+    /// As [`RealtimeChannel::presence_changes`], a stream open at
+    /// [`RealtimeChannel::subscribe`] turns presence on for the joins of
+    /// that subscription.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # async fn run() -> supabase_realtime::Result<()> {
+    /// use supabase_realtime::RealtimeClient;
+    ///
+    /// let client = RealtimeClient::new("https://abc.supabase.co/realtime/v1", "anon-key")?;
+    /// let channel = client.channel("room:lobby");
+    /// let mut states = channel.presence_states();
+    /// channel.subscribe().await?;
+    /// while let Some(state) = states.next().await {
+    ///     println!("{} present", state.entries().len());
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn presence_states(&self) -> PresenceStates {
+        let receiver = self
+            .inner
+            .client
+            .upgrade()
+            .and_then(|client| client.registry().watch_presence(self));
+        let states = stream::unfold((receiver, true), |(receiver, is_first)| async move {
+            let mut receiver = receiver?;
+            if !is_first {
+                receiver.changed().await.ok()?;
+            }
+            let state = receiver.borrow_and_update().clone();
+            Some((state, (Some(receiver), false)))
+        });
+        PresenceStates {
+            states: Box::pin(states.fuse()),
+        }
     }
 
     /// Every status of the channel from now: the current one first, then
@@ -909,6 +958,35 @@ impl Stream for PresenceChanges {
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         self.changes.poll_recv(cx)
+    }
+}
+
+/// The presence states of a [`RealtimeChannel`], from
+/// [`RealtimeChannel::presence_states`].
+pub struct PresenceStates {
+    /// The states, fused: a poll after the end reads the end again.
+    states: Pin<Box<dyn Stream<Item = PresenceState> + Send + Sync>>,
+}
+
+impl PresenceStates {
+    /// The next state, or `None` once the channel is removed or the client
+    /// is gone.
+    pub async fn next(&mut self) -> Option<PresenceState> {
+        StreamExt::next(self).await
+    }
+}
+
+impl fmt::Debug for PresenceStates {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PresenceStates").finish_non_exhaustive()
+    }
+}
+
+impl Stream for PresenceStates {
+    type Item = PresenceState;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.states.as_mut().poll_next(cx)
     }
 }
 

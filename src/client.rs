@@ -252,6 +252,18 @@ impl Registry {
         }
     }
 
+    /// A receiver of the presence state of `channel`, or `None` for a
+    /// spent channel.
+    pub(crate) fn watch_presence(
+        &self,
+        channel: &RealtimeChannel,
+    ) -> Option<watch::Receiver<PresenceState>> {
+        self.entries
+            .iter()
+            .find(|entry| entry.channel.is(channel))
+            .map(|entry| entry.presence.subscribe())
+    }
+
     /// Whether a presence stream of `channel` is open, which turns presence
     /// on for the joins of its next subscription, as supabase-swift's
     /// `joinSnapshot`.
@@ -260,10 +272,11 @@ impl Registry {
             .iter()
             .find(|entry| entry.channel.is(channel))
             .is_some_and(|entry| {
-                entry
-                    .presence_changes
-                    .iter()
-                    .any(|subscriber| !subscriber.is_closed())
+                entry.presence.receiver_count() > 0
+                    || entry
+                        .presence_changes
+                        .iter()
+                        .any(|subscriber| !subscriber.is_closed())
             })
     }
 
@@ -1251,6 +1264,20 @@ mod tests {
         let (subscriber, _changes) = mpsc::unbounded_channel();
         registry.listen_presence(&channel, subscriber);
         registry.finish(ChannelId(1));
+        assert!(!registry.presence_requested(&channel));
+    }
+
+    #[test]
+    fn requests_presence_while_a_presence_state_receiver_is_open() {
+        let (registry, channel) = registry_with_a_channel();
+        let _states = registry.watch_presence(&channel);
+        assert!(registry.presence_requested(&channel));
+    }
+
+    #[test]
+    fn requests_no_presence_once_the_presence_state_receiver_is_dropped() {
+        let (registry, channel) = registry_with_a_channel();
+        drop(registry.watch_presence(&channel));
         assert!(!registry.presence_requested(&channel));
     }
 }

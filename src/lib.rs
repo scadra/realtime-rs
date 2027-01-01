@@ -82,7 +82,7 @@ pub use broadcast::{BroadcastEvent, BroadcastMessage, BroadcastPayload, TypedBro
 pub use broadcast_options::BroadcastOptions;
 pub use channel::{
     Broadcasts, ChannelEvents, ChannelStatusChanges, PostgresChanges, PresenceChanges,
-    RealtimeChannel, TypedBroadcasts,
+    PresenceStates, RealtimeChannel, TypedBroadcasts,
 };
 pub use channel_configuration::{BroadcastReplay, RealtimeChannelConfiguration};
 pub use channel_event::RealtimeChannelEvent;
