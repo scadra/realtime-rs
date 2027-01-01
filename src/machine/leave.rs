@@ -4,7 +4,9 @@
 
 use serde_json::Map;
 
-use super::{ChannelId, Connection, Effect, Event, Machine, Outcome, Phase, TimerId, WaiterId};
+use super::{
+    ChannelId, Connection, Delivery, Effect, Event, Machine, Outcome, Phase, TimerId, WaiterId,
+};
 use crate::{RealtimeError, protocol::Message};
 
 impl Machine {
@@ -42,7 +44,8 @@ impl Machine {
     }
 
     /// Leaves the channel for `waiter`, or for no caller when a join rolls
-    /// back. `removing` leaves for [`Machine::remove_channel`].
+    /// back. `removing` leaves for [`Machine::remove_channel`]. The presence
+    /// state empties, and every entry it held is delivered as a leave.
     fn leave(
         &mut self,
         channel: ChannelId,
@@ -69,8 +72,19 @@ impl Machine {
         };
         // A later subscribe is a new subscription, not a rejoin.
         record.is_automatic_rejoin = false;
+        let cleared = record.presence.clear();
+        let mut effects = Vec::new();
+        if !cleared.is_empty() {
+            effects.push(Effect::Deliver(
+                channel,
+                Delivery::Presence {
+                    change: cleared,
+                    state: record.presence.state().clone(),
+                },
+            ));
+        }
         let topic = super::topic(&record.wire_topic).to_owned();
-        match record.phase.clone() {
+        effects.extend(match record.phase.clone() {
             Phase::Unsubscribed => {
                 tracing::debug!("Unsubscribe no-op for channel '{topic}': already unsubscribed");
                 done
@@ -140,7 +154,8 @@ impl Machine {
                 effects.extend(done);
                 effects
             }
-        }
+        });
+        effects
     }
 
     /// Forgets the record of `channel` and finishes its streams.

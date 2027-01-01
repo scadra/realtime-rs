@@ -549,3 +549,92 @@ fn waits_for_the_first_state_of_a_join_with_a_presence_stream() {
         )]
     );
 }
+
+/// A machine as [`subscribed_with_presence`], whose channel holds the
+/// presence of `alice`.
+fn subscribed_with_alice() -> Harness {
+    let mut harness = subscribed_with_presence(SocketId(1));
+    harness.handle(presence_state(alice_state()));
+    harness
+}
+
+#[test]
+fn reports_every_entry_as_a_leave_on_an_unsubscribe() {
+    let mut harness = subscribed_with_alice();
+    assert_eq!(
+        harness.handle(unsubscribe(WaiterId(3))),
+        [
+            delivered(Vec::new(), vec![("alice", vec![alice()])], Vec::new()),
+            leave("1", "2"),
+            channel_status(RealtimeChannelStatus::Unsubscribing),
+            Effect::Schedule(leave_timeout("2"), JOIN_TIMEOUT),
+        ]
+    );
+}
+
+#[test]
+fn reports_every_entry_as_a_leave_on_a_removal() {
+    let mut harness = subscribed_with_alice();
+    assert_eq!(
+        harness.handle(remove(WaiterId(3))),
+        [
+            delivered(Vec::new(), vec![("alice", vec![alice()])], Vec::new()),
+            leave("1", "2"),
+            channel_status(RealtimeChannelStatus::Unsubscribing),
+            Effect::Schedule(leave_timeout("2"), JOIN_TIMEOUT),
+        ]
+    );
+}
+
+#[test]
+fn reports_every_entry_as_a_leave_on_a_join_rollback() {
+    let mut harness = Harness::connected(SocketId(1));
+    harness.handle(subscribe_with_stream(WaiterId(2), true));
+    harness.handle(presence_state(alice_state()));
+    assert_eq!(
+        harness.handle(Event::WaiterCancelled(WaiterId(2))),
+        [
+            Effect::Resume(WaiterId(2), Outcome::Cancelled),
+            delivered(Vec::new(), vec![("alice", vec![alice()])], Vec::new()),
+            leave("1", "2"),
+            channel_status(RealtimeChannelStatus::Unsubscribed),
+            cancel_join_timeout("1"),
+        ]
+    );
+}
+
+#[test]
+fn reports_no_leave_on_an_unsubscribe_without_presence() {
+    let mut harness = subscribed_with_presence(SocketId(1));
+    assert_eq!(
+        harness.handle(unsubscribe(WaiterId(3))),
+        [
+            leave("1", "2"),
+            channel_status(RealtimeChannelStatus::Unsubscribing),
+            Effect::Schedule(leave_timeout("2"), JOIN_TIMEOUT),
+        ]
+    );
+}
+
+#[test]
+fn waits_for_the_first_state_of_the_next_join_after_an_unsubscribe() {
+    let mut harness = subscribed_with_alice();
+    harness.handle(unsubscribe(WaiterId(3)));
+    harness.handle(server_message(Some("1"), Some("2"), "phx_close", json!({})));
+    harness.handle(subscribe_with_stream(WaiterId(4), true));
+    harness.handle(reply("3", "ok", json!({})));
+    assert_eq!(harness.handle(presence_diff(bob_state(), json!({}))), []);
+    assert_eq!(
+        harness.handle(server_message(
+            Some("3"),
+            None,
+            "presence_state",
+            alice_state()
+        )),
+        [delivered(
+            vec![("alice", vec![alice()]), ("bob", vec![bob()])],
+            Vec::new(),
+            vec![("alice", vec![alice()]), ("bob", vec![bob()])]
+        )]
+    );
+}

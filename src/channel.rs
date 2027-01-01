@@ -129,10 +129,15 @@ impl RealtimeChannel {
     /// The clients present on the channel, as of the last presence sync, as
     /// supabase-swift's `presenceState`.
     ///
-    /// The server sends presence to a channel that asks for it with
-    /// [`RealtimeChannelConfiguration::presence_enabled`]. The state is empty
-    /// until the channel's first sync. A removed channel, or one whose client
-    /// is gone, reads an empty state.
+    /// The server sends presence to a channel that asks for it, with
+    /// [`RealtimeChannelConfiguration::presence_enabled`] or a presence
+    /// stream open at [`RealtimeChannel::subscribe`]. The state is empty
+    /// until the first sync after `subscribe`, and again after
+    /// [`RealtimeChannel::unsubscribe`]. After a rejoin it keeps the last
+    /// known clients until the server sends the new state. A channel that
+    /// [`RealtimeClient::remove_channel`](crate::RealtimeClient::remove_channel)
+    /// or the server removed, or one whose client is gone, reads an empty
+    /// state.
     pub fn presence_state(&self) -> PresenceState {
         self.inner
             .client
@@ -142,9 +147,11 @@ impl RealtimeChannel {
     }
 
     /// The presence changes of the channel from now: the entries each sync
-    /// adds and removes, as supabase-swift's `presenceChanges`. The stream
-    /// keeps every change until it is read. It ends once the channel is
-    /// removed or the client is gone, and at once on a removed channel.
+    /// adds and removes, as supabase-swift's `presenceChanges`. An
+    /// unsubscribe reports every entry as a leave, so the changes add up to
+    /// the empty state. The stream keeps every change
+    /// until it is read. It ends once the channel is removed or the client
+    /// is gone, and at once on a removed channel.
     ///
     /// A presence stream open at [`RealtimeChannel::subscribe`] turns
     /// presence on for the joins of that subscription, and its rejoins. To

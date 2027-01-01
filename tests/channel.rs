@@ -2724,3 +2724,48 @@ async fn names_the_presence_states_in_its_debug_output() {
     let states = client(&server).channel("room:lobby").presence_states();
     assert_eq!(format!("{states:?}"), "PresenceStates { .. }");
 }
+
+#[tokio::test]
+async fn reports_every_presence_entry_as_a_leave_on_an_unsubscribe() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let (channel, mut socket) = subscribed_with_alice(&server, &client).await;
+    let mut changes = channel.presence_changes();
+    let closed = async {
+        read_text(&mut socket).await;
+        close(&mut socket, "1", "2").await;
+    };
+    tokio::join!(channel.unsubscribe(), closed);
+    let left = timeout(WAIT, changes.next()).await.unwrap().unwrap();
+    let state = channel.presence_state();
+    assert_eq!(
+        (
+            left.joins().len(),
+            left.leaves()["alice"][0].ref_(),
+            state.entries().len(),
+        ),
+        (0, "r1", 0),
+        "{left:?}"
+    );
+}
+
+#[tokio::test]
+async fn ends_the_presence_streams_of_a_channel_the_server_closed() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let (channel, mut socket) = subscribed_with_alice(&server, &client).await;
+    let mut changes = channel.presence_changes();
+    let mut states = channel.presence_states();
+    timeout(WAIT, states.next()).await.unwrap();
+    close(&mut socket, "1", "1").await;
+    let ended = (
+        timeout(WAIT, changes.next()).await.unwrap(),
+        timeout(WAIT, states.next()).await.unwrap(),
+    );
+    let state = channel.presence_state();
+    assert_eq!(
+        (ended, state.entries().len()),
+        ((None, None), 0),
+        "{state:?}"
+    );
+}

@@ -116,6 +116,18 @@ impl PresenceTracker {
         self.pending_diffs.clear();
     }
 
+    /// Ends the subscription, as supabase-swift's `clear`: forgets every
+    /// entry and reports each one as a leave, so the changes an app applied
+    /// add up to the empty state.
+    pub(crate) fn clear(&mut self) -> PresenceChange {
+        let change = PresenceChange {
+            joins: BTreeMap::new(),
+            leaves: std::mem::take(&mut self.state.entries),
+        };
+        self.wait_for_next_state();
+        change
+    }
+
     /// Replaces the state with the `presence_state` payload `raw` and the
     /// diffs that waited for it, and returns the entries they add and
     /// remove, each one once.
@@ -670,6 +682,35 @@ mod tests {
                 change.leaves.is_empty(),
             ),
             (vec!["u1"], vec!["r1"], false, true)
+        );
+    }
+
+    #[test]
+    fn empties_the_state_on_a_clear_and_reports_every_entry_as_a_leave() {
+        let mut tracker = PresenceTracker::default();
+        tracker.apply_state(&object(json!({
+            "u1": metas(&[("r1", None, "ana"), ("r2", None, "ana-phone")]),
+        })));
+        let change = tracker.clear();
+        let queued = tracker.apply_diff(&diff(
+            json!({"u2": metas(&[("r3", None, "bo")])}),
+            json!({}),
+        ));
+        let next = tracker.apply_state(&object(json!({"u1": metas(&[("r1", None, "ana")])})));
+        assert_eq!(
+            (
+                refs(&change.leaves, "u1"),
+                change.joins.is_empty(),
+                queued,
+                refs(&next.joins, "u1"),
+                tracker
+                    .state()
+                    .entries()
+                    .keys()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+            ),
+            (vec!["r1", "r2"], true, None, vec!["r1"], vec!["u1", "u2"])
         );
     }
 }
