@@ -102,7 +102,10 @@ impl RealtimeChannelConfiguration {
     /// token when the channel joins, and checks every broadcast and presence
     /// call against them. A caller the policies do not let read the topic
     /// fails its subscribe with
-    /// [`ErrorKind::Unauthorized`](crate::ErrorKind::Unauthorized). See the
+    /// [`ErrorKind::Unauthorized`](crate::ErrorKind::Unauthorized). The
+    /// server sends presence on a private channel only to a caller that a
+    /// `select` policy lets read the rows whose `extension` is `presence`;
+    /// for any other caller the presence state stays empty. See the
     /// [Realtime authorization guide](https://supabase.com/docs/guides/realtime/authorization).
     pub fn private(mut self, on: bool) -> Self {
         self.private = on;
@@ -160,8 +163,11 @@ impl RealtimeChannelConfiguration {
     /// Sets the key of this client's presence entry, as supabase-swift's
     /// `Presence.key`. By default the server picks a new key on each join.
     ///
-    /// Clients that share a key are grouped under it in the presence state,
-    /// one entry per connection.
+    /// Set it to the user's id, so that one user is one key. Clients that
+    /// share a key are grouped under it in the presence state, one entry per
+    /// connection, such as a phone and a laptop. The server refuses a key
+    /// over 1024 bytes, and the channel keeps trying to join, as in
+    /// supabase-swift.
     pub fn presence_key(mut self, key: impl Into<String>) -> Self {
         self.presence_key = Some(key.into());
         self

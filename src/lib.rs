@@ -29,10 +29,15 @@
 //! [`RealtimeChannelConfiguration::postgres_changes_timeout`]. A channel that
 //! the server shuts down fails with [`ErrorKind::ChannelClosed`] and the
 //! server's reason, while a join that the server closes without a reason
-//! fails with [`ErrorKind::ChannelClosedByServer`]. Presence comes next. On
-//! wasm32 it opens its sockets through the WebSocket of its JavaScript host:
-//! a browser, a web worker, Deno, or Node 22 and later. The roadmap to 0.1.0
-//! lists the work in order.
+//! fails with [`ErrorKind::ChannelClosedByServer`]. A channel also reads
+//! who is present, with [`RealtimeChannel::presence_state`], and follows it
+//! with [`RealtimeChannel::presence_states`] or the joins and leaves of
+//! [`RealtimeChannel::presence_changes`], under the key that
+//! [`RealtimeChannelConfiguration::presence_key`] sets, and decodes the
+//! payloads as a type with [`PresenceState::decode`]. Tracking this
+//! client's own presence comes next. On wasm32 it opens its sockets through
+//! the WebSocket of its JavaScript host: a browser, a web worker, Deno, or
+//! Node 22 and later. The roadmap to 0.1.0 lists the work in order.
 //!
 //! ## Design
 //!

@@ -18,7 +18,9 @@ changes over a WebSocket, on native targets and on `wasm32-unknown-unknown`.
 > as a type. Its event stream reports when the server has set up those
 > changes, or could not, and a channel can wait for them in its join, for a
 > time it sets. A channel the server shuts down fails with the server's
-> reason. Presence comes next.
+> reason. A channel also reads and follows who is present, by presence key,
+> as a state or as joins and leaves, and decodes their payloads as a type.
+> Tracking this client's own presence comes next.
 > Do not use it in production.
 
 ## Example
