@@ -1,8 +1,8 @@
 //! Connect, disconnect, status, heartbeats, subscribe, unsubscribe, channel
-//! removal, the access token, broadcasts, private channels, and stored
-//! broadcasts and their replay, and Postgres changes, through the public API,
-//! against a real Realtime server: the local stack of `supabase start`, as
-//! supabase-swift's `RealtimeIntegrationTests`.
+//! removal, the access token, broadcasts, private channels, stored
+//! broadcasts and their replay, Postgres changes, and presence, through the
+//! public API, against a real Realtime server: the local stack of
+//! `supabase start`, as supabase-swift's `RealtimeIntegrationTests`.
 //!
 //! The tests are ignored by default. To run them:
 //!
@@ -23,9 +23,9 @@ use serde_json::json;
 use supabase_realtime::{
     BroadcastOptions, BroadcastPayload, BroadcastReplay, ChannelEvents, ErrorKind, HeartbeatEvent,
     PostgresChange, PostgresChangeEvent, PostgresChangeKind, PostgresChanges,
-    PostgresChangesOptions, RealtimeChannel, RealtimeChannelConfiguration, RealtimeChannelEvent,
-    RealtimeChannelStatus, RealtimeClient, RealtimeClientStatus, RealtimePostgresFilter,
-    RealtimeServerLogLevel, StatusChanges,
+    PostgresChangesOptions, PresenceChange, PresenceChanges, RealtimeChannel,
+    RealtimeChannelConfiguration, RealtimeChannelEvent, RealtimeChannelStatus, RealtimeClient,
+    RealtimeClientStatus, RealtimePostgresFilter, RealtimeServerLogLevel, StatusChanges,
 };
 use tokio::time::timeout;
 
@@ -583,9 +583,9 @@ async fn replays_nothing_to_a_channel_that_joins_without_a_replay_window() {
     receiver.disconnect().await;
 }
 
-/// An id of its own for a row of `rust_postgres_changes`, so that no other
-/// run's changes match it.
-fn fresh_row_id(name: &str) -> String {
+/// An id of its own, for a row of `rust_postgres_changes` or a public
+/// topic, so that no other run's changes or presence match it.
+fn fresh_id(name: &str) -> String {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -731,7 +731,7 @@ async fn streams_the_insert_update_and_delete_of_a_row_in_order() {
     let mut events = channel.events();
     timeout(WAIT, channel.subscribe()).await.unwrap().unwrap();
     wait_until_ready(&mut events).await;
-    let id = fresh_row_id("all");
+    let id = fresh_id("all");
     // Under row level security the server checks an insert or an update
     // against the row as it is when it reads the change, so a row deleted
     // by then hides them: each write waits for its change.
@@ -809,8 +809,8 @@ async fn streams_the_insert_update_and_delete_of_a_row_in_order() {
 async fn streams_only_the_rows_its_filter_matches() {
     let client = client(ANON_KEY);
     let channel = client.channel("postgres-filter");
-    let wanted = fresh_row_id("wanted");
-    let other = fresh_row_id("other");
+    let wanted = fresh_id("wanted");
+    let other = fresh_id("other");
     let mut filtered = channel.postgres_changes(
         every_row_change()
             .event(PostgresChangeEvent::Insert)
@@ -835,7 +835,7 @@ async fn streams_only_the_rows_its_filter_matches() {
 async fn streams_only_the_rows_an_and_of_typed_conditions_matches() {
     let client = client(ANON_KEY);
     let channel = client.channel("postgres-typed-and");
-    let wanted = fresh_row_id("and-wanted");
+    let wanted = fresh_id("and-wanted");
     let mut filtered =
         channel.postgres_changes(every_row_change().filter(RealtimePostgresFilter::and([
             RealtimePostgresFilter::eq("id", wanted.as_str()),
@@ -845,7 +845,7 @@ async fn streams_only_the_rows_an_and_of_typed_conditions_matches() {
     let mut events = channel.events();
     timeout(WAIT, channel.subscribe()).await.unwrap().unwrap();
     wait_until_ready(&mut events).await;
-    insert_row(&fresh_row_id("and-other"), "kept").await;
+    insert_row(&fresh_id("and-other"), "kept").await;
     // Each write waits for its change: the server reads an insert again by
     // its primary key, so the update must not overtake it.
     insert_row(&wanted, "skip, me").await;
@@ -869,9 +869,9 @@ async fn streams_only_the_rows_an_and_of_typed_conditions_matches() {
 async fn streams_the_rows_of_every_unsafe_element_of_a_typed_in_list() {
     let client = client(ANON_KEY);
     let channel = client.channel("postgres-typed-in");
-    let plain = fresh_row_id("in-plain");
-    let decoy = fresh_row_id("in-decoy");
-    let run = fresh_row_id("in-run");
+    let plain = fresh_id("in-plain");
+    let decoy = fresh_id("in-decoy");
+    let run = fresh_id("in-run");
     let ids = UNSAFE_IDS
         .iter()
         .map(|id| (*id).to_owned())
@@ -906,7 +906,7 @@ async fn streams_the_rows_of_every_unsafe_element_of_a_typed_in_list() {
 async fn streams_only_the_rows_a_typed_filter_on_a_time_matches() {
     let client = client(ANON_KEY);
     let channel = client.channel("postgres-typed-time");
-    let later = fresh_row_id("time-later");
+    let later = fresh_id("time-later");
     let mut filtered = channel.postgres_changes(
         every_row_change()
             .event(PostgresChangeEvent::Insert)
@@ -918,7 +918,7 @@ async fn streams_only_the_rows_a_typed_filter_on_a_time_matches() {
     let mut events = channel.events();
     timeout(WAIT, channel.subscribe()).await.unwrap().unwrap();
     wait_until_ready(&mut events).await;
-    upsert_row(json!({"id": fresh_row_id("time-earlier"), "value": "earlier", "at": "2025-01-21T13:26:24.999Z"})).await;
+    upsert_row(json!({"id": fresh_id("time-earlier"), "value": "earlier", "at": "2025-01-21T13:26:24.999Z"})).await;
     upsert_row(json!({"id": later, "value": "later", "at": "2025-01-21T13:26:25.001Z"})).await;
     let change = timeout(WAIT, filtered.next()).await.unwrap().unwrap();
     assert_eq!(
@@ -941,7 +941,7 @@ async fn streams_an_insert_made_right_after_a_subscribe_that_waits_for_the_chang
         "postgres-live-wait",
         RealtimeChannelConfiguration::new().waits_for_postgres_changes(true),
     );
-    let id = fresh_row_id("wait");
+    let id = fresh_id("wait");
     let mut inserts = channel.postgres_changes(
         every_row_change()
             .event(PostgresChangeEvent::Insert)
@@ -1118,6 +1118,158 @@ async fn fails_a_subscribed_channel_the_server_shuts_down_for_a_refused_token() 
         ),
         "{:?}",
         (failed, seen)
+    );
+    client.disconnect().await;
+}
+
+/// The socket of a raw Phoenix client, which tracks its presence without this
+/// crate.
+type RawSocket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// Sends the frame `frame` on `socket`.
+async fn send_raw(socket: &mut RawSocket, frame: serde_json::Value) {
+    use futures_util::SinkExt;
+    use tokio_tungstenite::tungstenite::Message;
+
+    timeout(WAIT, socket.send(Message::text(frame.to_string())))
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+/// Reads the frames of `socket` until the reply to the push `ref_`, and
+/// panics with the frames read when none comes within [`WAIT`].
+async fn raw_reply(socket: &mut RawSocket, ref_: &str) -> serde_json::Value {
+    use futures_util::StreamExt;
+    use tokio_tungstenite::tungstenite::Message;
+
+    let mut seen = Vec::new();
+    let reply = timeout(WAIT, async {
+        while let Some(Ok(message)) = socket.next().await {
+            let Message::Text(text) = message else {
+                continue;
+            };
+            let frame: serde_json::Value = serde_json::from_str(&text).unwrap();
+            if frame[1] == ref_ && frame[3] == "phx_reply" {
+                return Some(frame);
+            }
+            seen.push(frame);
+        }
+        None
+    })
+    .await;
+    match reply {
+        Ok(Some(frame)) => frame,
+        _ => panic!("{:?}", (reply, seen)),
+    }
+}
+
+/// A raw Phoenix client that joins `topic` with the presence key `raw` and
+/// tracks the payload `{"name": "raw"}`, as supabase-swift's `track` push.
+async fn raw_tracker(topic: &str) -> RawSocket {
+    let url = format!(
+        "{}/websocket?apikey={ANON_KEY}&vsn=2.0.0",
+        realtime_url().replacen("http", "ws", 1)
+    );
+    let (mut socket, _) = timeout(WAIT, tokio_tungstenite::connect_async(url))
+        .await
+        .unwrap()
+        .unwrap();
+    let wire_topic = format!("realtime:{topic}");
+    send_raw(
+        &mut socket,
+        json!(["1", "1", wire_topic, "phx_join", {
+            "config": {
+                "broadcast": {"ack": false, "self": false},
+                "presence": {"key": "raw", "enabled": true},
+                "postgres_changes": [],
+                "private": false,
+            },
+            "access_token": ANON_KEY,
+        }]),
+    )
+    .await;
+    let joined = raw_reply(&mut socket, "1").await;
+    assert_eq!(joined[4]["status"], "ok", "{joined}");
+    send_raw(
+        &mut socket,
+        json!(["1", "2", wire_topic, "presence", {
+            "type": "presence",
+            "event": "track",
+            "payload": {"name": "raw"},
+        }]),
+    )
+    .await;
+    let tracked = raw_reply(&mut socket, "2").await;
+    assert_eq!(tracked[4]["status"], "ok", "{tracked}");
+    socket
+}
+
+/// Reads the presence changes of `changes` until one that `is_done`
+/// accepts, and panics with the changes read when none comes within
+/// [`WAIT`].
+async fn presence_change_where<F>(changes: &mut PresenceChanges, is_done: F) -> PresenceChange
+where
+    F: Fn(&PresenceChange) -> bool,
+{
+    let mut seen = Vec::new();
+    let found = timeout(WAIT, async {
+        while let Some(change) = changes.next().await {
+            if is_done(&change) {
+                return Some(change);
+            }
+            seen.push(change);
+        }
+        None
+    })
+    .await;
+    match found {
+        Ok(Some(change)) => change,
+        _ => panic!("{:?}", (found, seen)),
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs supabase start"]
+async fn sees_a_raw_client_join_with_its_payload_and_leave_when_its_socket_closes() {
+    let client = client(ANON_KEY);
+    let topic = fresh_id("presence");
+    let channel = client.channel_with(
+        &topic,
+        RealtimeChannelConfiguration::new().presence_key("rust"),
+    );
+    let mut changes = channel.presence_changes();
+    timeout(WAIT, channel.subscribe()).await.unwrap().unwrap();
+
+    let mut raw = raw_tracker(&topic).await;
+    let joined =
+        presence_change_where(&mut changes, |change| change.joins().contains_key("raw")).await;
+    let payloads: Vec<_> = joined.joins()["raw"]
+        .iter()
+        .map(|entry| entry.payload().clone())
+        .collect();
+    assert_eq!(
+        payloads,
+        [json!({"name": "raw"}).as_object().unwrap().clone()],
+        "{joined:?}"
+    );
+    let state = channel.presence_state();
+    assert_eq!(
+        state.entries().keys().collect::<Vec<_>>(),
+        ["raw"],
+        "{state:?}"
+    );
+
+    timeout(WAIT, raw.close(None)).await.unwrap().unwrap();
+    let left =
+        presence_change_where(&mut changes, |change| change.leaves().contains_key("raw")).await;
+    let state = channel.presence_state();
+    assert_eq!(
+        (left.leaves()["raw"].len(), state.entries().is_empty()),
+        (1, true),
+        "{:?}",
+        (left, state)
     );
     client.disconnect().await;
 }
