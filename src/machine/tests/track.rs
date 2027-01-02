@@ -6,6 +6,7 @@ use serde_json::{Map, Value, json};
 use super::push::{acknowledging, push_reply, push_timeout};
 use super::{CHANNEL, Harness, JOIN_TIMEOUT, WIRE_TOPIC};
 use crate::{
+    RealtimeError,
     machine::{Effect, Event, Outcome, SocketId, WaiterId},
     protocol::Message,
 };
@@ -95,5 +96,48 @@ fn gives_each_track_its_own_ref() {
             send("3", track_payload()),
             Effect::Schedule(push_timeout("3"), JOIN_TIMEOUT),
         ]
+    );
+}
+
+/// The `presence` payload that untracks.
+fn untrack_payload() -> Map<String, Value> {
+    let Value::Object(payload) = json!({"type": "presence", "event": "untrack"}) else {
+        unreachable!("the payload is an object");
+    };
+    payload
+}
+
+/// A call of `untrack` on the channel under test, for `waiter`.
+fn untrack(waiter: WaiterId) -> Event {
+    Event::Push {
+        channel: CHANNEL,
+        event: "presence".to_owned(),
+        payload: untrack_payload(),
+        waiter,
+    }
+}
+
+#[test]
+fn sends_an_untrack_on_a_subscribed_channel_and_waits_for_the_reply() {
+    let mut harness = Harness::subscribed(SocketId(1));
+    assert_eq!(
+        harness.handle(untrack(WaiterId(3))),
+        [
+            send("2", untrack_payload()),
+            Effect::Schedule(push_timeout("2"), JOIN_TIMEOUT),
+        ]
+    );
+}
+
+#[test]
+fn fails_an_untrack_with_no_reply_in_time() {
+    let mut harness = Harness::subscribed(SocketId(1));
+    harness.handle(untrack(WaiterId(3)));
+    assert_eq!(
+        harness.handle(Event::TimerFired(push_timeout("2"))),
+        [Effect::Resume(
+            WaiterId(3),
+            Outcome::Failure(RealtimeError::push_timeout())
+        )]
     );
 }

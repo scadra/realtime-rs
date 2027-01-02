@@ -2936,3 +2936,46 @@ async fn sends_a_track_payload_with_its_serde_renames() {
         json!({"lastSeenAt": 1, "user": "alice"})
     );
 }
+
+#[tokio::test]
+async fn sends_an_untrack_and_returns_once_the_server_replies_ok() {
+    let server = Server::start().await;
+    let (_client, channel, mut socket) = subscribed(&server).await;
+    let answer = async {
+        let push = read_text(&mut socket).await;
+        reply(&mut socket, "2", "ok", json!({})).await;
+        push
+    };
+    let (untracked, push) = tokio::join!(channel.untrack(), answer);
+    untracked.unwrap();
+    assert_eq!(
+        push,
+        json!([
+            "1",
+            "2",
+            "realtime:room:lobby",
+            "presence",
+            {"type": "presence", "event": "untrack"}
+        ])
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn fails_an_untrack_with_no_reply_after_ten_seconds() {
+    let server = Server::start().await;
+    let (_client, channel, mut socket) = subscribed(&server).await;
+    let mut untracked = std::pin::pin!(channel.untrack());
+    tokio::select! {
+        result = &mut untracked => panic!("{result:?}"),
+        _ = read_text(&mut socket) => {}
+    }
+    let start = tokio::time::Instant::now();
+    let error = timeout(Duration::from_secs(60), untracked)
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(
+        (error.kind(), start.elapsed()),
+        (ErrorKind::Timeout, Duration::from_secs(10))
+    );
+}

@@ -644,6 +644,35 @@ impl RealtimeChannel {
         self.push_presence(push).await
     }
 
+    /// Removes the client's presence payload from the channel, as
+    /// supabase-swift's `untrack`.
+    ///
+    /// Returns and fails as [`RealtimeChannel::track`], except with
+    /// [`ErrorKind::InvalidRequest`](crate::ErrorKind::InvalidRequest), since
+    /// there is no payload.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # async fn run() -> supabase_realtime::Result<()> {
+    /// use serde_json::json;
+    /// use supabase_realtime::RealtimeClient;
+    ///
+    /// let client = RealtimeClient::new("https://abc.supabase.co/realtime/v1", "anon-key")?;
+    /// let channel = client.channel("room:lobby");
+    /// channel.subscribe().await?;
+    /// channel.track(&json!({"status": "online"})).await?;
+    /// channel.untrack().await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn untrack(&self) -> Result<()> {
+        let mut push = Map::new();
+        push.insert("type".to_owned(), Value::from("presence"));
+        push.insert("event".to_owned(), Value::from("untrack"));
+        self.push_presence(push).await
+    }
+
     /// Sends `payload` as a `presence` message, and waits for the server's
     /// reply, as supabase-swift's `pushPresence`.
     async fn push_presence(&self, payload: Map<String, Value>) -> Result<()> {
