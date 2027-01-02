@@ -6,8 +6,8 @@ use serde_json::{Map, Value, json};
 use super::push::{acknowledging, push_reply, push_timeout};
 use super::{CHANNEL, Harness, JOIN_TIMEOUT, WIRE_TOPIC};
 use crate::{
-    RealtimeError,
-    machine::{Effect, Event, Outcome, SocketId, WaiterId},
+    RealtimeChannelStatus, RealtimeError,
+    machine::{ChannelId, Effect, Event, Outcome, SocketId, WaiterId},
     protocol::Message,
 };
 // On wasm32 the tests run in Node under wasm-bindgen-test.
@@ -139,5 +139,79 @@ fn fails_an_untrack_with_no_reply_in_time() {
             WaiterId(3),
             Outcome::Failure(RealtimeError::push_timeout())
         )]
+    );
+}
+
+/// The failure of `waiter` on a channel that is not subscribed.
+fn not_subscribed(waiter: WaiterId) -> Effect {
+    Effect::Resume(waiter, Outcome::Failure(RealtimeError::not_subscribed()))
+}
+
+#[test]
+fn fails_a_track_on_a_channel_that_never_subscribed() {
+    let mut harness = Harness::connected(SocketId(1));
+    assert_eq!(
+        harness.handle(track(WaiterId(3))),
+        [not_subscribed(WaiterId(3))]
+    );
+}
+
+#[test]
+fn fails_a_track_on_a_channel_that_is_joining_and_keeps_nothing_for_the_join() {
+    let mut harness = Harness::connected(SocketId(1));
+    harness.handle(super::subscribe(WaiterId(2)));
+    assert_eq!(
+        harness.handle(track(WaiterId(3))),
+        [not_subscribed(WaiterId(3))]
+    );
+    assert_eq!(
+        harness.handle(super::reply("1", "ok", json!({}))),
+        [
+            Effect::Resume(WaiterId(2), Outcome::Success),
+            super::channel_status(RealtimeChannelStatus::Subscribed),
+            super::cancel_join_timeout("1"),
+        ]
+    );
+}
+
+#[test]
+fn fails_an_untrack_on_a_channel_that_waits_for_the_socket_to_come_back() {
+    let mut harness = Harness::subscribed(SocketId(1));
+    harness.handle(Event::SocketClosed {
+        code: None,
+        reason: None,
+    });
+    assert_eq!(
+        harness.handle(untrack(WaiterId(3))),
+        [not_subscribed(WaiterId(3))]
+    );
+}
+
+#[test]
+fn fails_a_track_on_a_channel_the_machine_does_not_know() {
+    let mut harness = Harness::subscribed(SocketId(1));
+    assert_eq!(
+        harness.handle(Event::Push {
+            channel: ChannelId(9),
+            event: "presence".to_owned(),
+            payload: track_payload(),
+            waiter: WaiterId(3),
+        }),
+        [not_subscribed(WaiterId(3))]
+    );
+}
+
+#[test]
+fn keeps_the_ref_of_a_refused_track_for_the_next() {
+    let mut harness = Harness::connected(SocketId(1));
+    harness.handle(track(WaiterId(2)));
+    harness.handle(super::subscribe(WaiterId(3)));
+    harness.handle(super::reply("1", "ok", json!({})));
+    assert_eq!(
+        harness.handle(track(WaiterId(4))),
+        [
+            send("2", track_payload()),
+            Effect::Schedule(push_timeout("2"), JOIN_TIMEOUT),
+        ]
     );
 }

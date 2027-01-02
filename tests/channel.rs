@@ -2979,3 +2979,144 @@ async fn fails_an_untrack_with_no_reply_after_ten_seconds() {
         (ErrorKind::Timeout, Duration::from_secs(10))
     );
 }
+
+#[tokio::test]
+async fn fails_a_track_on_a_channel_that_is_not_subscribed() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let payload = json!({"name": "alice"});
+    let tracked = timeout(WAIT, channel.track(&payload)).await;
+    let error = tracked.unwrap().unwrap_err();
+    assert_eq!(
+        (error.kind(), error.message()),
+        (
+            ErrorKind::NotSubscribed,
+            "the channel is not subscribed: call `subscribe` first"
+        )
+    );
+}
+
+#[tokio::test]
+async fn fails_an_untrack_on_a_channel_that_is_not_subscribed() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let untracked = timeout(WAIT, channel.untrack()).await;
+    assert_eq!(
+        untracked.unwrap().unwrap_err().kind(),
+        ErrorKind::NotSubscribed
+    );
+}
+
+/// The next frame the server reads on `socket`, whatever its kind.
+async fn next_frame(socket: &mut ServerSocket) -> Message {
+    use futures_util::StreamExt;
+
+    timeout(WAIT, socket.next())
+        .await
+        .expect("a frame")
+        .expect("an open socket")
+        .unwrap()
+}
+
+#[tokio::test]
+async fn sends_no_presence_frame_once_the_join_of_a_refused_track_is_confirmed() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    let payload = json!({"name": "alice"});
+    let joined = async {
+        let (mut socket, _) = server.accept().await;
+        let join = read_text(&mut socket).await;
+        let tracked = timeout(WAIT, channel.track(&payload)).await;
+        reply(&mut socket, join[1].as_str().unwrap(), "ok", json!({})).await;
+        (tracked, socket)
+    };
+    let (subscribed, (tracked, mut socket)) = tokio::join!(channel.subscribe(), joined);
+    subscribed.unwrap();
+    assert_eq!(
+        tracked.unwrap().unwrap_err().kind(),
+        ErrorKind::NotSubscribed
+    );
+    timeout(WAIT, channel.broadcast("cursor", &json!({})))
+        .await
+        .unwrap()
+        .unwrap();
+    // The broadcast comes next, so no presence frame went out before it.
+    let frame = next_frame(&mut socket).await;
+    assert!(frame.is_binary(), "{frame:?}");
+}
+
+#[tokio::test]
+async fn fails_a_track_whose_payload_is_not_a_json_object_and_sends_nothing() {
+    let server = Server::start().await;
+    let (_client, channel, mut socket) = subscribed(&server).await;
+    let error = timeout(WAIT, channel.track(&[1, 2]))
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(
+        (error.kind(), error.message()),
+        (
+            ErrorKind::InvalidRequest,
+            "the payload does not encode as a JSON object"
+        )
+    );
+    timeout(WAIT, channel.broadcast("cursor", &json!({})))
+        .await
+        .unwrap()
+        .unwrap();
+    // The broadcast comes next, so the track sent nothing.
+    let frame = next_frame(&mut socket).await;
+    assert!(frame.is_binary(), "{frame:?}");
+}
+
+#[tokio::test]
+async fn fails_a_track_whose_payload_does_not_serialize_with_the_serde_error() {
+    use std::{collections::BTreeMap, error::Error};
+
+    let server = Server::start().await;
+    let (_client, channel, _socket) = subscribed(&server).await;
+    // A JSON object key must be a string, so a tuple key does not serialize.
+    let payload = BTreeMap::from([((1, 2), 3)]);
+    let error = timeout(WAIT, channel.track(&payload))
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(
+        (error.kind(), error.source().is_some()),
+        (ErrorKind::InvalidRequest, true)
+    );
+}
+
+#[tokio::test]
+async fn fails_a_track_on_a_removed_channel() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    timeout(WAIT, client.remove_channel(&channel))
+        .await
+        .unwrap();
+    let payload = json!({"name": "alice"});
+    let tracked = timeout(WAIT, channel.track(&payload)).await;
+    assert_eq!(
+        tracked.unwrap().unwrap_err().kind(),
+        ErrorKind::ChannelRemoved
+    );
+}
+
+#[tokio::test]
+async fn fails_an_untrack_on_a_removed_channel() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let channel = client.channel("room:lobby");
+    timeout(WAIT, client.remove_channel(&channel))
+        .await
+        .unwrap();
+    let untracked = timeout(WAIT, channel.untrack()).await;
+    assert_eq!(
+        untracked.unwrap().unwrap_err().kind(),
+        ErrorKind::ChannelRemoved
+    );
+}
