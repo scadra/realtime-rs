@@ -16,7 +16,7 @@ use futures_util::{
     stream,
 };
 use serde::{Serialize, de::DeserializeOwned};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{
@@ -496,11 +496,7 @@ impl RealtimeChannel {
     where
         T: Serialize + ?Sized,
     {
-        let object = match serde_json::to_value(payload) {
-            Ok(Value::Object(object)) => object,
-            Ok(_) => return Err(RealtimeError::not_a_json_object()),
-            Err(error) => return Err(RealtimeError::not_a_json_object().with_source(error)),
-        };
+        let object = json_object(payload)?;
         self.send_broadcast(event.into(), FramePayload::Json(object), &options)
             .await
     }
@@ -586,6 +582,76 @@ impl RealtimeChannel {
                 event,
                 payload,
                 metadata,
+                waiter,
+                reply,
+            })
+            .await;
+        match outcome {
+            Some(Outcome::Success) => Ok(()),
+            Some(Outcome::Failure(error)) => Err(error),
+            Some(Outcome::Cancelled) => Err(RealtimeError::cancelled()),
+            None => Err(RealtimeError::client_released()),
+        }
+    }
+
+    /// Shares `payload` with the other clients of the channel, under the
+    /// client's
+    /// [presence key](crate::RealtimeChannelConfiguration::presence_key), as
+    /// supabase-swift's `track`. Calling it again replaces the payload.
+    ///
+    /// Returns once the server replies, whether or not the channel
+    /// [acknowledges broadcasts](crate::RealtimeChannelConfiguration::acknowledges_broadcasts).
+    /// Fails with [`ErrorKind::Timeout`](crate::ErrorKind::Timeout) when no
+    /// reply comes within 10 seconds, with
+    /// [`ErrorKind::Server`](crate::ErrorKind::Server) when the server
+    /// refuses the call, and, when the channel goes away or loses its join
+    /// during the wait, as an acknowledged [`RealtimeChannel::broadcast`].
+    /// Dropping the call stops the wait, not the frame.
+    ///
+    /// The channel must be subscribed. Fails with
+    /// [`ErrorKind::NotSubscribed`](crate::ErrorKind::NotSubscribed)
+    /// otherwise, and nothing is kept to send later; with
+    /// [`ErrorKind::InvalidRequest`](crate::ErrorKind::InvalidRequest) when
+    /// `payload` does not serialize as a JSON object, and nothing is sent;
+    /// with [`ErrorKind::ChannelRemoved`](crate::ErrorKind::ChannelRemoved)
+    /// on a removed channel; and with
+    /// [`ErrorKind::NotConnected`](crate::ErrorKind::NotConnected) once the
+    /// client is gone.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # async fn run() -> supabase_realtime::Result<()> {
+    /// use serde_json::json;
+    /// use supabase_realtime::RealtimeClient;
+    ///
+    /// let client = RealtimeClient::new("https://abc.supabase.co/realtime/v1", "anon-key")?;
+    /// let channel = client.channel("room:lobby");
+    /// channel.subscribe().await?;
+    /// channel.track(&json!({"status": "online"})).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn track<T>(&self, payload: &T) -> Result<()>
+    where
+        T: Serialize + ?Sized,
+    {
+        let object = json_object(payload)?;
+        let mut push = Map::new();
+        push.insert("type".to_owned(), Value::from("presence"));
+        push.insert("event".to_owned(), Value::from("track"));
+        push.insert("payload".to_owned(), Value::Object(object));
+        self.push_presence(push).await
+    }
+
+    /// Sends `payload` as a `presence` message, and waits for the server's
+    /// reply, as supabase-swift's `pushPresence`.
+    async fn push_presence(&self, payload: Map<String, Value>) -> Result<()> {
+        let outcome = self
+            .wait_for(|_, waiter, reply| Input::Push {
+                channel: self.inner.id,
+                event: "presence".to_owned(),
+                payload,
                 waiter,
                 reply,
             })
@@ -924,6 +990,21 @@ impl RealtimeChannel {
         let inbox = client.inbox.clone();
         drop(client);
         wait(&inbox, waiter, outcome).await
+    }
+}
+
+/// Serializes a broadcast or presence payload, which must be a JSON object,
+/// as supabase-swift's `jsonObject`. Fails with
+/// [`ErrorKind::InvalidRequest`](crate::ErrorKind::InvalidRequest), with the
+/// serde error as its source when there is one.
+fn json_object<T>(payload: &T) -> Result<Map<String, Value>>
+where
+    T: Serialize + ?Sized,
+{
+    match serde_json::to_value(payload) {
+        Ok(Value::Object(object)) => Ok(object),
+        Ok(_) => Err(RealtimeError::not_a_json_object()),
+        Err(error) => Err(RealtimeError::not_a_json_object().with_source(error)),
     }
 }
 

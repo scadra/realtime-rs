@@ -197,6 +197,18 @@ pub(crate) enum Event {
         /// The caller, which resumes once the frame is queued, or fails.
         waiter: WaiterId,
     },
+    /// A message that waits for the server's reply was sent on a channel,
+    /// such as a `presence` track, as supabase-swift's `push`.
+    Push {
+        /// The channel.
+        channel: ChannelId,
+        /// The event name.
+        event: String,
+        /// The payload.
+        payload: Map<String, Value>,
+        /// The caller, which resumes once the server replies, or fails.
+        waiter: WaiterId,
+    },
     /// `subscribe` was called on a channel.
     Subscribe {
         /// The channel.
@@ -811,6 +823,12 @@ impl Machine {
                 metadata,
                 waiter,
             } => self.broadcast(channel, event, payload, metadata, waiter),
+            Event::Push {
+                channel,
+                event,
+                payload,
+                waiter,
+            } => self.push(channel, event, payload, waiter),
             Event::Subscribe {
                 channel,
                 topic,

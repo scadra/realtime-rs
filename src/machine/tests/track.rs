@@ -1,0 +1,99 @@
+//! What a channel shares of its own presence: `track` and `untrack`, which
+//! wait for the server's reply.
+
+use serde_json::{Map, Value, json};
+
+use super::push::{acknowledging, push_reply, push_timeout};
+use super::{CHANNEL, Harness, JOIN_TIMEOUT, WIRE_TOPIC};
+use crate::{
+    machine::{Effect, Event, Outcome, SocketId, WaiterId},
+    protocol::Message,
+};
+// On wasm32 the tests run in Node under wasm-bindgen-test.
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen_test::wasm_bindgen_test as test;
+
+/// The `presence` payload that tracks `{"name": "alice"}`.
+fn track_payload() -> Map<String, Value> {
+    let Value::Object(payload) = json!({
+        "type": "presence",
+        "event": "track",
+        "payload": {"name": "alice"},
+    }) else {
+        unreachable!("the payload is an object");
+    };
+    payload
+}
+
+/// A call of `track` of `{"name": "alice"}` on the channel under test, for
+/// `waiter`.
+fn track(waiter: WaiterId) -> Event {
+    Event::Push {
+        channel: CHANNEL,
+        event: "presence".to_owned(),
+        payload: track_payload(),
+        waiter,
+    }
+}
+
+/// The send of the `presence` message `payload` with `ref_`, on the channel
+/// under test that joined with ref `"1"`.
+fn send(ref_: &str, payload: Map<String, Value>) -> Effect {
+    Effect::Send(Message {
+        join_ref: Some("1".to_owned()),
+        ref_: Some(ref_.to_owned()),
+        topic: WIRE_TOPIC.to_owned(),
+        event: "presence".to_owned(),
+        payload,
+    })
+}
+
+#[test]
+fn sends_a_track_on_a_subscribed_channel_and_waits_for_the_reply() {
+    let mut harness = Harness::subscribed(SocketId(1));
+    assert_eq!(
+        harness.handle(track(WaiterId(3))),
+        [
+            send("2", track_payload()),
+            Effect::Schedule(push_timeout("2"), JOIN_TIMEOUT),
+        ]
+    );
+}
+
+#[test]
+fn waits_for_the_reply_of_a_track_on_a_channel_that_acknowledges_broadcasts() {
+    let mut harness = acknowledging();
+    assert_eq!(
+        harness.handle(track(WaiterId(3))),
+        [
+            send("2", track_payload()),
+            Effect::Schedule(push_timeout("2"), JOIN_TIMEOUT),
+        ]
+    );
+}
+
+#[test]
+fn resumes_a_track_once_the_server_replies_ok() {
+    let mut harness = Harness::subscribed(SocketId(1));
+    harness.handle(track(WaiterId(3)));
+    assert_eq!(
+        harness.handle(push_reply("2", json!({"status": "ok", "response": {}}))),
+        [
+            Effect::Resume(WaiterId(3), Outcome::Success),
+            Effect::Cancel(push_timeout("2")),
+        ]
+    );
+}
+
+#[test]
+fn gives_each_track_its_own_ref() {
+    let mut harness = Harness::subscribed(SocketId(1));
+    harness.handle(track(WaiterId(3)));
+    assert_eq!(
+        harness.handle(track(WaiterId(4))),
+        [
+            send("3", track_payload()),
+            Effect::Schedule(push_timeout("3"), JOIN_TIMEOUT),
+        ]
+    );
+}

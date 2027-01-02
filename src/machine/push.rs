@@ -10,6 +10,38 @@ use crate::{
 };
 
 impl Machine {
+    /// Sends `event` with `payload` on `channel`, and waits for the server's
+    /// reply within the request timeout. Only a subscribed channel on an
+    /// open socket sends; otherwise the waiter fails, and nothing is kept to
+    /// send later.
+    pub(super) fn push(
+        &mut self,
+        channel: ChannelId,
+        event: String,
+        payload: Map<String, Value>,
+        waiter: WaiterId,
+    ) -> Vec<Effect> {
+        let Some((join_ref, topic)) = self.subscribed_join_ref(channel) else {
+            tracing::debug!(
+                "Dropping push '{event}' for channel '{}': not subscribed",
+                self.topic_of(channel)
+            );
+            return vec![Effect::Resume(
+                waiter,
+                Outcome::Failure(RealtimeError::not_subscribed()),
+            )];
+        };
+        let ref_ = self.make_ref();
+        let send = Effect::Send(Message {
+            join_ref: Some(join_ref),
+            ref_: Some(ref_.clone()),
+            topic,
+            event,
+            payload,
+        });
+        vec![send, self.await_reply(channel, ref_, waiter)]
+    }
+
     /// Sends a broadcast on `channel` as a binary frame, with `metadata`
     /// when there is some. The waiter returns once the frame is queued, or,
     /// when the channel acknowledges broadcasts, once the server replies,
@@ -51,18 +83,24 @@ impl Machine {
             payload,
             metadata,
         };
-        let Some(record) = self
+        let acknowledges = self
             .channels
-            .get_mut(&channel)
-            .filter(|record| record.configuration.acknowledges_broadcasts)
-        else {
+            .get(&channel)
+            .is_some_and(|record| record.configuration.acknowledges_broadcasts);
+        if !acknowledges {
             return vec![send, Effect::Resume(waiter, Outcome::Success)];
-        };
-        record.pending_pushes.insert(ref_.clone(), waiter);
-        vec![
-            send,
-            Effect::Schedule(TimerId::PushTimeout { channel, ref_ }, self.options.timeout),
-        ]
+        }
+        vec![send, self.await_reply(channel, ref_, waiter)]
+    }
+
+    /// Keeps `waiter` until the server replies to the push `ref_` of
+    /// `channel`, and returns the timer that fails it after the request
+    /// timeout.
+    fn await_reply(&mut self, channel: ChannelId, ref_: String, waiter: WaiterId) -> Effect {
+        if let Some(record) = self.channels.get_mut(&channel) {
+            record.pending_pushes.insert(ref_.clone(), waiter);
+        }
+        Effect::Schedule(TimerId::PushTimeout { channel, ref_ }, self.options.timeout)
     }
 
     /// Fails the push `ref_` of `channel` that had no reply in time.

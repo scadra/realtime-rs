@@ -2850,3 +2850,89 @@ async fn decodes_the_presence_payloads_the_server_sends() {
         .into()
     );
 }
+
+/// A client whose channel of `room:lobby` is subscribed, the channel, and
+/// the server's socket.
+async fn subscribed(
+    server: &Server,
+) -> (
+    RealtimeClient,
+    supabase_realtime::RealtimeChannel,
+    ServerSocket,
+) {
+    let client = client(server);
+    let channel = client.channel("room:lobby");
+    let (subscribed, socket) = tokio::join!(channel.subscribe(), accept_and_confirm(server));
+    subscribed.unwrap();
+    (client, channel, socket)
+}
+
+#[tokio::test]
+async fn sends_a_track_and_returns_once_the_server_replies_ok() {
+    let server = Server::start().await;
+    let (_client, channel, mut socket) = subscribed(&server).await;
+    let answer = async {
+        let push = read_text(&mut socket).await;
+        reply(&mut socket, "2", "ok", json!({})).await;
+        push
+    };
+    let payload = json!({"name": "alice"});
+    let (tracked, push) = tokio::join!(channel.track(&payload), answer);
+    tracked.unwrap();
+    assert_eq!(
+        push,
+        json!([
+            "1",
+            "2",
+            "realtime:room:lobby",
+            "presence",
+            {"type": "presence", "event": "track", "payload": {"name": "alice"}}
+        ])
+    );
+}
+
+#[tokio::test]
+async fn waits_for_the_reply_of_a_track_on_a_channel_that_does_not_acknowledge_broadcasts() {
+    let server = Server::start().await;
+    let (_client, channel, mut socket) = subscribed(&server).await;
+    let payload = json!({"name": "alice"});
+    let mut tracked = std::pin::pin!(channel.track(&payload));
+    tokio::select! {
+        result = &mut tracked => panic!("{result:?}"),
+        _ = read_text(&mut socket) => {}
+    }
+    let early = timeout(Duration::from_millis(200), &mut tracked).await;
+    reply(&mut socket, "2", "ok", json!({})).await;
+    let late = timeout(WAIT, tracked).await.unwrap();
+    assert_eq!((early.is_err(), late.is_ok()), (true, true), "{late:?}");
+}
+
+#[tokio::test]
+async fn sends_a_track_payload_with_its_serde_renames() {
+    /// A presence payload with renamed fields.
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Status {
+        last_seen_at: u64,
+        #[serde(rename = "user")]
+        name: &'static str,
+    }
+
+    let server = Server::start().await;
+    let (_client, channel, mut socket) = subscribed(&server).await;
+    let answer = async {
+        let push = read_text(&mut socket).await;
+        reply(&mut socket, "2", "ok", json!({})).await;
+        push
+    };
+    let payload = Status {
+        last_seen_at: 1,
+        name: "alice",
+    };
+    let (tracked, push) = tokio::join!(channel.track(&payload), answer);
+    tracked.unwrap();
+    assert_eq!(
+        push[4]["payload"],
+        json!({"lastSeenAt": 1, "user": "alice"})
+    );
+}

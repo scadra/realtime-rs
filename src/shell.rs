@@ -159,6 +159,20 @@ pub(crate) enum Input {
         /// Where the outcome goes.
         reply: oneshot::Sender<Outcome>,
     },
+    /// A message that waits for the server's reply was sent on a channel,
+    /// such as a `presence` track.
+    Push {
+        /// The channel.
+        channel: ChannelId,
+        /// The event name.
+        event: String,
+        /// The payload.
+        payload: Map<String, Value>,
+        /// The caller.
+        waiter: WaiterId,
+        /// Where the outcome goes.
+        reply: oneshot::Sender<Outcome>,
+    },
     /// `subscribe` was called on a channel.
     Subscribe {
         /// The channel.
@@ -433,6 +447,21 @@ impl Shell {
                     event,
                     payload,
                     metadata,
+                    waiter,
+                });
+            }
+            Input::Push {
+                channel,
+                event,
+                payload,
+                waiter,
+                reply,
+            } => {
+                self.waiters.insert(waiter, reply);
+                self.apply(Event::Push {
+                    channel,
+                    event,
+                    payload,
                     waiter,
                 });
             }

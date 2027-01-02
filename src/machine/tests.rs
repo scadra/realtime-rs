@@ -28,6 +28,7 @@ mod shutdown;
 mod subscribe;
 mod token;
 mod token_callback;
+mod track;
 mod unsubscribe;
 
 /// The heartbeat interval of the machine under test.
